@@ -1,0 +1,259 @@
+---
+title: "Seguimiento 1 - Equipo 7"
+author: "Aarón Jesús Acuña Bellido, Javier Arellano López, Raúl Calero Capote"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: flatly
+    code_folding: hide
+    df_print: kable
+params:
+  regenerar: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", out.width = "100%")
+
+# Librerías, rutas, colores y funciones de ajedrez
+source("config.R")
+
+# Bloques de código de los scripts ("## ---- nombre ----"): cada bloque de
+# este informe con el mismo nombre ejecuta y muestra ese código
+knitr::read_chunk("preprocesamiento.R")
+knitr::read_chunk("analisis.R")
+```
+
+```{r pipeline, include = FALSE}
+# Se ejecutan en el entorno del informe para que sus objetos
+# (raw_data, lichess, resumen_modalidad...) estén disponibles en los bloques
+source("preprocesamiento.R")
+source("analisis.R")
+tabla <- \(nombre) read_csv(file.path(DIR_TABLAS, paste0(nombre, ".csv")), show_col_types = FALSE)
+```
+
+# Datos
+
+## Origen de los datos
+
+El conjunto de datos es una muestra de **50 000 partidas puntuadas** de
+la [base de datos abierta de Lichess] obtenido a través de HuggingFace
+(<https://huggingface.co/datasets/Lichess/standard-chess-games>), con
+partidas de noviembre de cada año entre 2013 y 2024. Cada fila es una
+partida con 15 variables: tipo de evento, jugadores, resultado, títulos,
+rating Elo de ambos jugadores, fecha y hora UTC, código ECO y nombre de
+la apertura, tipo de terminación, control de tiempo y el texto completo
+de los movimientos en notación PGN.
+
+```{r muestra-raw}
+raw_data |>
+  mutate(movetext = str_trunc(movetext, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+## Preprocesamiento
+
+El script `preprocesamiento.R` aplica las siguientes transformaciones:
+
+| Grupo | Variables | Decisión |
+|------------------------|------------------------|------------------------|
+| Partida | `tipo_evento`, **`modalidad`**, `tc_base_s`, `tc_inc_s`, `fecha_hora`, `anio` | Partida libre / torneo arena / suizo; modalidad recalculada con la regla oficial de Lichess: *base + 40 × incremento* |
+| Resultado | `ganador`, `puntos_blancas`, `terminacion` | Factor ordenado y puntuación numérica (1 / 0,5 / 0) |
+| Nivel | `WhiteElo`, `BlackElo`, `elo_medio`, `elo_diff`, `elo_esperado_blancas`, `elo_tramo`, `hay_titulado` | Puntuación esperada con la fórmula Elo |
+| Apertura | `ECO`, `eco_familia`, `apertura_familia`, `primera_jugada` | Familia ECO (A–E) y familia de apertura (texto antes de `:`) |
+| Desarrollo | `jugadas_san`, `n_plies`, `jaque_mate`, `enroque_blancas`, `enroque_negras` | Parseo del PGN eliminando comentarios, números y anotaciones |
+| Reloj y motor | `reloj_final_blancas_pct`, `reloj_final_negras_pct`, `eval_ply20` | Tiempo restante tras la última jugada en % del tiempo base (`[%clk]`, 2017+); evaluación del motor tras el ply 20 (`[%eval]`), con mate = ±10 |
+
+Se conservan solo las variables de análisis. Se descartan las columnas
+originales ya transformadas (`Result`, `TimeControl`, `Opening`,
+`movetext`, nombres de jugadores…) y las que se pueden calcular a partir
+de otras (por ejemplo, el número de jugadas completas a partir de
+`n_plies`). Las funciones de parseo están en `R/funciones_ajedrez.R`.
+Las variables de reloj, `eval_ply20`, `n_plies` y `terminacion`
+describen el desarrollo o el final de la partida: no deben usarse para
+predecir el resultado antes de jugarla (*data leakage*).
+
+```{r muestra-limpio}
+lichess |>
+  mutate(jugadas_san = str_trunc(jugadas_san, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+**¿Por qué recalcular la modalidad?** La etiqueta del evento ha cambiado
+con los años: antes de 2017 Lichess no tenía la categoría *Rapid* y
+llamaba *Classical* o *Standard* a esas partidas. Derivarla del control
+de tiempo da una clasificación homogénea en todo el periodo:
+
+```{r modalidad-cruce}
+tabla("cruce_modalidad_evento") |>
+  pivot_wider(names_from = modalidad, values_from = n, values_fill = 0) |>
+  rename(`Etiqueta del evento` = modalidad_evento)
+```
+
+**Filtrado.** Se eliminan las partidas sin un desenlace deportivo real o
+no representativas del juego humano:
+
+- **Abandonadas e infracciones:** no hay un desenlace deportivo real.
+- **Partidas con BOT:** no representan el juego humano.
+- **Correspondencia:** se juega a días por jugada, es una modalidad de
+  naturaleza muy distinta y solo aporta \~120 partidas.
+- **Menos de 4 plies:** desconexiones en la primera o segunda jugada.
+
+El umbral de plies es una decisión arbitraria, por lo que se comprobó su
+efecto con un **análisis de sensibilidad**: la distribución del
+resultado prácticamente no cambia entre umbrales. Se elige un umbral
+bajo porque entre 4 y 9 plies hay partidas legítimas, como el mate del
+pastor (`1.e4 e5 2.Bc4 … 4.Qxf7#`).
+
+```{r sensibilidad}
+tabla("sensibilidad_umbral_plies") |>
+  mutate(across(starts_with("pct"), \(x) percent(x, 0.01))) |>
+  knitr::kable(col.names = c("Plies mínimos", "Partidas", "% blancas",
+                             "% tablas", "% por tiempo", "% jaque mate"))
+```
+
+El conjunto final tiene **`r comma(nrow(lichess))` partidas y
+`r ncol(lichess)` variables** y se guarda en
+`data/processed/lichess_clean.rds` (con las jugadas en `jugadas_san`) y
+`lichess_clean.csv` (sin ellas).
+
+## Análisis exploratorio
+
+Todas las figuras de esta sección se calculan sobre las
+`r comma(nrow(lichess))` partidas del conjunto limpio. El código de cada
+figura está en `analisis.R` y se muestra plegado justo encima de ella.
+
+### Visión general
+
+```{r tabla-resumen}
+resumen_modalidad |>
+  transmute(Modalidad = modalidad, Partidas = comma(partidas),
+            `Elo medio` = round(elo_medio),
+            `% blancas` = percent(pct_blancas, 0.1), `% tablas` = percent(pct_tablas, 0.1),
+            `% negras` = percent(pct_negras, 0.1),
+            `Plies (mediana)` = plies_mediana,
+            `% por tiempo` = percent(pct_por_tiempo, 0.1),
+            `% jaque mate` = percent(pct_jaque_mate, 0.1))
+```
+
+```{r fig-01, fig.cap = "Partidas y resultado por modalidad."}
+```
+
+Blitz (47 %) y Bullet (32 %) concentran casi 8 de cada 10 partidas. En
+todas las modalidades se aprecia la **ventaja de mover primero**: las
+blancas obtienen ≈ 50 % de los puntos. Las tablas son raras (\< 5 %),
+muy por debajo del ajedrez presencial de élite.
+
+### Rating Elo
+
+```{r fig-02, fig.cap = "Distribución del Elo."}
+```
+
+Cada "violín" del gráfico representa la distribución del Elo medio de
+las partidas de una modalidad, dibujada en espejo respecto a su eje
+central: cuanto más ancho es en un valor del eje horizontal, más
+partidas hay con ese Elo. Dentro de cada violín, la caja blanca resume
+la misma distribución: la raya central es la mediana y la caja abarca el
+50 % central de las partidas. Así se comparan a la vez el nivel típico y
+la dispersión de cada modalidad. En este caso, el Elo baja a medida que
+el ritmo es más lento: la mediana pasa de ≈ 1710 en Bullet a ≈ 1500 en
+Classical. La forma irregular del violín de Classical se debe a que
+tiene muchas menos partidas.
+
+```{r fig-03, fig.cap = "Resultado observado frente al esperado por la fórmula Elo."}
+```
+
+**Fórmula Elo:** El Elo es un número que mide la fuerza de un jugador, y
+la diferencia entre dos ratings se traduce en una **puntuación
+esperada**: cuántos puntos debería sacar de media cada jugador contando
+victoria = 1, tablas = 0,5 y derrota = 0. Para las blancas:
+
+$$E_{\text{blancas}} = \frac{1}{1 + 10^{-(\text{Elo}_{\text{blancas}} - \text{Elo}_{\text{negras}})/400}}$$
+
+Una puntuación esperada de 0,76 no significa ganar siempre, sino sacar
+de media 0,76 puntos por partida (por ejemplo, 72 victorias, 8 tablas y
+20 derrotas en 100 partidas). Esta fórmula es la base del propio
+sistema: tras cada partida el rating se corrige según la diferencia
+entre el resultado y lo esperado
+($\text{nuevo Elo} = \text{Elo} + K\,(\text{resultado} - E)$), de modo
+que, si el sistema funciona, la fórmula acierta de media. En el dataset,
+la predicción para cada partida es la variable `elo_esperado_blancas`.
+
+Las partidas se agrupan en tramos de 50 puntos de diferencia de Elo (eje
+horizontal; positiva = blancas más fuertes) y en cada tramo se calcula
+la puntuación media que obtuvieron las blancas (eje vertical). La
+**línea naranja** es lo observado (el tamaño de los puntos indica
+cuántas partidas hay en el tramo y la banda clara, el intervalo de
+confianza del 95 %); la **línea gris discontinua** es lo que predice la
+fórmula.
+
+### Tablas, finales y duración
+
+```{r fig-04, fig.cap = "Tasa de tablas por nivel."}
+```
+
+```{r fig-05, fig.cap = "Cómo termina una partida."}
+```
+
+```{r fig-06, fig.cap = "Longitud de las partidas por resultado."}
+```
+
+- Cuanto **más rápido el ritmo**, más partidas se deciden por el reloj
+  (77 % en UltraBullet, 13 % en Classical).
+- Cuanto **mayor el nivel**, menos jaques mate (32 % → 21 %) y más
+  abandonos: los jugadores fuertes reconocen antes una posición perdida.
+- Las tablas crecen con el nivel y **duran casi el doble** que las
+  partidas decisivas.
+
+### Aperturas
+
+```{r fig-07, fig.cap = "Aperturas más jugadas."}
+```
+
+```{r fig-08, fig.cap = "Primera jugada según el nivel."}
+```
+
+La Defensa Siciliana es con diferencia la más jugada. Las aperturas
+abiertas (Escocesa, Ruy López, Italiana) dan ventaja estadísticamente
+significativa a las blancas, mientras que la Apertura Van't Kruijs
+(1.e3) y las defensas Siciliana y Caro-Kann igualan o favorecen a las
+negras. Con el nivel, 1.e4 pierde peso frente a 1.d4, 1.Nf3 y 1.c4.
+
+### Observaciones sobre el tablero
+
+Cada jugada en notación SAN indica la casilla de destino de la pieza
+(`Nf3` → f3, `exd5` → d5, `O-O` → g1/g8). Esto permite proyectar las
+partidas sobre el tablero sin necesidad de un motor de ajedrez.
+
+```{r eda-tablero}
+```
+
+```{r fig-09, fig.cap = "Huella de las seis aperturas más jugadas."}
+```
+
+Cada apertura deja una "huella" reconocible en las 5 primeras jugadas de
+cada bando: la Siciliana se define por c5, la Francesa por e6–d5, la
+Caro-Kann por c6–d5 y la Escandinava por la captura en d5. Esta
+representación podría servir como base para agrupar aperturas de forma
+no supervisada.
+
+## Planteamiento del análisis supervisado
+
+El análisis exploratorio muestra que la diferencia de Elo explica buena
+parte del resultado, que la apertura deja una huella reconocible en el
+tablero y que el estilo de juego cambia con el nivel. A partir de ello
+se plantean tres tareas de aprendizaje supervisado:
+
+| Tarea | Pregunta | Variable objetivo | Tipo | Información disponible |
+|---------------|---------------|---------------|---------------|---------------|
+| 1 | ¿Quién gana, antes de jugar? | Ganan las blancas (sí / no) | Clasificación binaria | Antes de la primera jugada |
+| 2 | ¿Quién gana, tras la apertura? | Ganan las blancas (sí / no) | Clasificación binaria | Tras 10 plies (5 jugadas por bando) |
+| 3 | ¿Qué nivel tienen los jugadores? | Elo medio de la partida | Regresión | Partida completa (sin el Elo) |
