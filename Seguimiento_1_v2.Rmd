@@ -1,0 +1,1458 @@
+---
+title: "Seguimiento 2 - Equipo 7"
+author: "Aarón Jesús Acuña Bellido, Javier Arellano López, Raúl Calero Capote"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: yes
+    toc_float: yes
+    number_sections: yes
+    theme: flatly
+    code_folding: hide
+    df_print: kable
+  pdf_document:
+    toc: yes
+params:
+  reentrenar: false
+  regenerar: yes
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", out.width = "100%")
+
+# Librerías, rutas, colores y funciones de ajedrez
+source("config.R")
+
+# Bloques de código de los scripts ("## ---- nombre ----"): cada bloque de
+# este informe con el mismo nombre ejecuta y muestra ese código
+knitr::read_chunk("preprocesamiento.R")
+knitr::read_chunk("analisis.R")
+knitr::read_chunk("supervisado_t1.R")
+knitr::read_chunk("supervisado_t2.R")
+knitr::read_chunk("no_supervisado.R")
+```
+
+```{r pipeline, include = FALSE}
+# Se ejecutan en el entorno del informe para que sus objetos
+# (raw_data, lichess, resumen_modalidad...) estén disponibles en los bloques
+source("preprocesamiento.R")
+source("analisis.R")
+source("supervisado_t1.R")
+source("supervisado_t2.R")
+source("no_supervisado.R")
+# Los modelos ya están entrenados y guardados: los bloques del informe los cargan
+REENTRENAR <- FALSE
+tabla <- \(nombre) read_csv(file.path(DIR_TABLAS, paste0(nombre, ".csv")), show_col_types = FALSE)
+# AUC de un modelo en validación cruzada y en test, para citarlos en el texto
+auc_cv   <- \(m) number(resumen_cv$auc_cv[resumen_cv$modelo == m], 0.001)
+auc_test <- \(m) number(metricas_test$auc[metricas_test$modelo == m], 0.001)
+met_test <- \(m, v) percent(metricas_test[[v]][metricas_test$modelo == m], 0.1)
+```
+
+```{css, echo = FALSE}
+/* Recuadro común para la interpretación de cada gráfica */
+.interpretacion {
+  background-color: #EAF2F8;
+  border-left: 5px solid #2E86C1;
+  border-radius: 4px;
+  padding: 10px 16px;
+  margin: 12px 0 28px 0;
+}
+.interpretacion p:last-child { margin-bottom: 0; }
+```
+
+# Introducción
+
+Este informe analiza **partidas de ajedrez jugadas por Internet** para
+descubrir patrones: quién suele ganar, cómo terminan las partidas, qué
+influye el nivel de los jugadores o cómo se empiezan las partidas.
+
+## El ajedrez en pocas palabras
+
+El ajedrez es un juego de mesa para **dos jugadores**. Uno lleva las
+piezas de color claro, llamadas **blancas**, y el otro las de color
+oscuro, llamadas **negras**. Siempre empiezan moviendo las blancas y
+después se alternan los turnos: un movimiento de blancas, uno de negras,
+y así sucesivamente.
+
+Se juega sobre un **tablero** de 8 × 8 = 64 cuadrados llamados
+**casillas**. Para poder nombrar cada casilla, las columnas se nombran
+con letras de la **a** a la **h** (de izquierda a derecha, vistas desde
+el lado de las blancas) y las filas con números del **1** al **8** (las
+blancas empiezan en las filas 1 y 2, y las negras en las filas 7 y 8).
+Así, `e4` es la casilla de la columna *e* y la fila *4*, igual que en el
+juego de "hundir la flota".
+
+Cada jugador empieza con 16 piezas: 1 **rey**, 1 **dama** (o reina), 2
+**torres**, 2 **alfiles**, 2 **caballos** y 8 **peones**. Cada tipo de
+pieza se mueve de una forma distinta. El objetivo del juego es atacar al
+rey contrario de forma que no pueda escapar: eso se llama **jaque
+mate** y gana la partida quien lo consigue.
+
+Una partida puede terminar de varias formas:
+
+-   **Gana un jugador** porque da **jaque mate**, porque el rival se rinde
+    (**abandono**) o porque al rival se le acaba el tiempo del reloj
+    (**pérdida por tiempo**).
+-   **Empate**, que en ajedrez se llama **tablas**: ninguno de los dos
+    gana, por ejemplo porque lo acuerdan o porque ya no es posible dar
+    jaque mate.
+
+En las partidas online cada jugador tiene un **reloj** con un
+tiempo limitado para toda la partida. Según cuánto tiempo haya, las
+partidas se clasifican en distintas **modalidades** (de las más rápidas,
+de menos de un minuto, a las más lentas, de más de media hora).
+
+## Glosario de términos
+
+La siguiente tabla recoge todos los términos de ajedrez y de análisis de
+datos que aparecen en el informe. Se puede volver a ella en cualquier
+momento.
+
+| Término | Significado |
+|----------------------|--------------------------------------------------|
+| **Lichess** | Página web gratuita para jugar al ajedrez por Internet. Publica todas sus partidas en una base de datos abierta, de donde salen nuestros datos. |
+| **Partida puntuada** | Partida que cuenta para el *rating* (Elo) de los jugadores. |
+| **Blancas / Negras** | Los dos bandos de una partida. Las blancas mueven siempre primero. |
+| **Casilla** | Cada uno de los 64 cuadrados del tablero. Se nombra con una letra (columna, de *a* a *h*) y un número (fila, de *1* a *8*), por ejemplo `e4`. |
+| **Piezas** | Las fichas de cada jugador: rey, dama, torre, alfil, caballo y peón. Cada una se mueve de una forma diferente. |
+| **Jugada** | Un movimiento de las blancas seguido de la respuesta de las negras. "La jugada 1" son los primeros movimientos de ambos bandos. |
+| **Ply (media jugada)** | Un único movimiento de un solo jugador. Una jugada completa son 2 *plies* (uno de blancas y otro de negras). Sirve para medir cuánto dura una partida. |
+| **Captura** | Cuando una pieza ocupa la casilla de una pieza contraria, que se retira del tablero. |
+| **Jaque** | Ataque directo al rey contrario. El rival está obligado a defenderse. |
+| **Jaque mate** | Jaque del que el rey no puede escapar de ninguna manera. Termina la partida y gana quien lo da. |
+| **Abandono** | Cuando un jugador se rinde porque considera que su posición está perdida. Gana el rival. |
+| **Pérdida por tiempo** | Cuando a un jugador se le acaba el tiempo del reloj. Gana el rival. |
+| **Tablas** | Empate. Ningún jugador gana; cada uno recibe medio punto. |
+| **Puntuación** | Forma de contar el resultado: victoria = 1 punto, tablas = 0,5 puntos y derrota = 0 puntos. |
+| **Enroque** | Movimiento especial en el que el rey y una torre se mueven a la vez para proteger al rey. Se escribe `O-O` (enroque corto) u `O-O-O` (enroque largo). |
+| **Apertura** | Los primeros movimientos de una partida. Las secuencias más habituales tienen nombre propio (Defensa Siciliana, Defensa Francesa, Partida Italiana...). |
+| **Defensa** | Nombre que reciben las aperturas que se definen por la forma de responder de las negras (por ejemplo, la Defensa Siciliana). |
+| **Familia de apertura** | Grupo de aperturas con el mismo nombre principal. Por ejemplo, todas las variantes de la "Defensa Siciliana" forman una sola familia. |
+| **Código ECO** | Código de una letra y dos números (de `A00` a `E99`) que clasifica las aperturas en un catálogo estándar (*Encyclopaedia of Chess Openings*). La letra (A–E) indica el gran grupo al que pertenece. |
+| **Control de tiempo** | Tiempo del que dispone cada jugador. Se escribe como *base + incremento*: `180+2` significa 180 segundos (3 minutos) para toda la partida, más 2 segundos extra que se suman tras cada movimiento. |
+| **Incremento** | Segundos que se añaden al reloj de un jugador cada vez que mueve. |
+| **Modalidad (ritmo)** | Categoría de la partida según su duración estimada, que Lichess calcula como *base + 40 × incremento* segundos. |
+| **UltraBullet** | Modalidad más rápida: menos de 30 segundos de duración estimada por jugador. |
+| **Bullet** | Entre 30 segundos y 3 minutos. |
+| **Blitz** | Entre 3 y 8 minutos. |
+| **Rapid** | Entre 8 y 25 minutos. |
+| **Classical** | 25 minutos o más. |
+| **Correspondencia** | Modalidad en la que se dispone de días para cada movimiento. Se ha excluido del análisis. |
+| **Elo (rating)** | Número que mide la fuerza de un jugador: cuanto más alto, mejor juega. Sube al ganar y baja al perder. Como referencia, un principiante suele estar por debajo de 1200 y un jugador profesional por encima de 2400. |
+| **Elo medio** | Media del Elo de los dos jugadores de una partida. Indica el nivel de la partida. |
+| **Diferencia de Elo** | Elo de las blancas menos Elo de las negras. Si es positiva, las blancas son el jugador más fuerte. |
+| **Puntuación esperada** | Puntos que, según la fórmula Elo, debería obtener de media un jugador frente a un rival concreto. |
+| **Título / Titulado** | Distinciones oficiales para los mejores jugadores (Gran Maestro, Maestro Internacional...). |
+| **BOT** | Cuenta controlada por un programa de ordenador en lugar de por una persona. |
+| **Motor de ajedrez** | Programa que analiza posiciones y calcula qué bando va ganando y por cuánto. |
+| **Evaluación del motor** | Número que da el motor para indicar la ventaja: positivo si van mejor las blancas, negativo si van mejor las negras. |
+| **Torneo arena / suizo** | Dos formatos de torneo de Lichess. En los *arena* se juegan tantas partidas como se pueda durante un tiempo fijo; en los *suizos* cada jugador juega un número fijo de rondas contra rivales de puntuación similar. |
+| **Partida libre** | Partida jugada fuera de un torneo. |
+| **PGN** | Formato de texto estándar para guardar partidas de ajedrez: incluye datos de la partida y la lista de movimientos. |
+| **SAN (notación algebraica)** | Forma de escribir cada movimiento: letra de la pieza (`K` rey, `Q` dama, `R` torre, `B` alfil, `N` caballo; los peones no llevan letra) y casilla de destino. Por ejemplo, `Nf3` = caballo a f3 y `e4` = peón a e4. Una `x` indica captura, `+` jaque y `#` jaque mate. |
+| **1.e4, 1.d4...** | Primera jugada de las blancas. `1.e4` significa que en la jugada 1 las blancas mueven un peón a la casilla e4. |
+| **Mate del pastor** | Jaque mate muy rápido (en solo 4 jugadas) que suelen sufrir los principiantes. |
+| ***Data leakage* (fuga de información)** | Error de usar, para predecir algo, información que no estaría disponible en el momento de la predicción (por ejemplo, usar cómo terminó la partida para predecir quién la gana). |
+| **Mediana** | Valor que deja a la mitad de los datos por debajo y a la otra mitad por encima. |
+| **Intervalo de confianza del 95 %** | Rango de valores dentro del cual, con un 95 % de seguridad, está el valor real. Cuanto más estrecho, más fiable es la estimación. |
+| **Diagrama de caja (*boxplot*)** | Gráfico que resume una distribución: la caja contiene el 50 % central de los datos, la raya interior es la mediana y los puntos sueltos son valores atípicos. |
+| **Diagrama de violín** | Gráfico que muestra la forma de una distribución: cuanto más ancho es en un valor, más datos hay en ese valor. |
+
+# Datos
+
+## Origen de los datos
+
+Los datos proceden de la **base de datos abierta de Lichess**, que
+publica todas las partidas jugadas en la web. Usamos la versión
+disponible en HuggingFace
+(<https://huggingface.co/datasets/Lichess/standard-chess-games>), que
+contiene **miles de millones de partidas** y ocupa **alrededor de 5 TB**.
+
+**Reducción de los datos.** Trabajar con el conjunto completo no era
+viable, ya que ocuparía demasiado espacio en disco y cualquier cálculo tardaría
+muchísimo. Por eso se hizo un **recorte** y se extrajo una **muestra de
+50 000 partidas**, con partidas de noviembre de cada año entre
+2013 y 2024. Esta muestra (fichero `lichess_50k.csv`, de unos 77 MB) es
+suficientemente grande para obtener conclusiones fiables y a la vez
+manejable en un ordenador personal.
+
+Cada fila del conjunto de datos es una partida y tiene 15 variables
+(columnas): tipo de evento (partida libre o torneo), nombres de los
+jugadores, resultado, títulos de los jugadores, Elo de ambos jugadores,
+fecha y hora, código ECO y nombre de la apertura, forma en que terminó la
+partida, control de tiempo y el texto completo de los movimientos en
+formato PGN. La siguiente tabla muestra las 5 primeras partidas tal y
+como vienen en los datos originales (la columna de movimientos se ha
+recortado para que quepa en pantalla):
+
+```{r muestra-raw}
+raw_data |>
+  mutate(movetext = str_trunc(movetext, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+## Preprocesamiento
+
+Los datos originales no se pueden analizar directamente, hay que
+limpiarlos y crear nuevas variables a partir de ellos. El script
+`preprocesamiento.R` aplica las siguientes transformaciones, agrupadas
+por temas:
+
+| Grupo | Variables | Decisión |
+|------------------------|------------------------|------------------------|
+| Partida | `tipo_evento`, **`modalidad`**, `tc_base_s`, `tc_inc_s`, `fecha_hora`, `anio` | Se distingue entre partida libre, torneo arena y torneo suizo; se separa el control de tiempo en segundos de base e incremento y se recalcula la modalidad con la regla oficial de Lichess: *base + 40 × incremento* |
+| Resultado | `ganador`, `puntos_blancas`, `terminacion` | Quién ganó (blancas, tablas o negras), los puntos que obtuvieron las blancas (1 / 0,5 / 0) y cómo terminó la partida |
+| Nivel | `WhiteElo`, `BlackElo`, `elo_medio`, `elo_diff`, `elo_esperado_blancas`, `elo_tramo`, `hay_titulado` | Elo de cada jugador, nivel medio de la partida, diferencia de Elo entre ambos, puntuación esperada de las blancas según la fórmula Elo, tramo de nivel y si juega algún jugador con título |
+| Apertura | `ECO`, `eco_familia`, `apertura_familia`, `primera_jugada` | Código ECO, su gran grupo (A–E), la familia de la apertura (nombre sin variantes) y la primera jugada de las blancas |
+| Desarrollo | `jugadas_san`, `n_plies`, `jaque_mate`, `enroque_blancas`, `enroque_negras` | A partir del texto PGN se obtiene la lista limpia de movimientos (quitando comentarios, números y anotaciones), cuántos *plies* duró la partida, si acabó en jaque mate y si cada bando enrocó |
+| Reloj y motor | `reloj_final_blancas_pct`, `reloj_final_negras_pct`, `eval_ply20` | Tiempo que le quedaba a cada jugador al final, en % de su tiempo inicial (solo disponible desde 2017), y la evaluación del motor de ajedrez tras el *ply* 20 (si hay un jaque mate a la vista se codifica como ±10) |
+
+Se conservan solo las variables útiles para el análisis. Se descartan
+las columnas originales que ya se han transformado (`Result`,
+`TimeControl`, `Opening`, `movetext`, nombres de jugadores…) y las que
+se pueden calcular a partir de otras (por ejemplo, el número de jugadas
+completas es simplemente `n_plies` dividido entre 2). Las funciones que
+leen el texto de los movimientos están en `funciones_ajedrez.R`.
+
+Hay que tener cuidado con algunas variables: las de reloj,
+`eval_ply20`, `n_plies` y `terminacion` describen lo que pasó **durante
+o al final** de la partida. Por tanto, no deben usarse para predecir el
+resultado antes de jugarla, porque sería hacer trampa: estaríamos usando
+información del futuro (*data leakage*).
+
+La siguiente tabla muestra las 5 primeras partidas ya limpias:
+
+```{r muestra-limpio}
+lichess |>
+  mutate(jugadas_san = str_trunc(jugadas_san, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+**¿Por qué recalcular la modalidad?** La etiqueta de modalidad que trae
+cada partida ha cambiado con los años: antes de 2017 Lichess no tenía la
+categoría *Rapid* y llamaba *Classical* o *Standard* a esas partidas. Si
+usáramos la etiqueta original, partidas con el mismo tiempo de reloj
+aparecerían en categorías distintas según el año. Calcularla nosotros a
+partir del control de tiempo da una clasificación coherente en todo el
+periodo. La tabla siguiente compara la etiqueta original (filas) con la
+modalidad recalculada (columnas): por ejemplo, 4 337 partidas que venían
+etiquetadas como *Classical* son en realidad *Rapid*.
+
+```{r modalidad-cruce}
+tabla("cruce_modalidad_evento") |>
+  pivot_wider(names_from = modalidad, values_from = n, values_fill = 0) |>
+  rename(`Etiqueta del evento` = modalidad_evento)
+```
+
+**Filtrado.** Se eliminan las partidas que no tienen un resultado
+deportivo real o que no representan cómo juegan las personas:
+
+-   **Abandonadas e infracciones:** partidas que terminaron porque un
+    jugador se desconectó o incumplió las normas de la web, no porque
+    se jugaran hasta el final.
+-   **Partidas con BOT:** las juega un programa de ordenador, no una
+    persona.
+-   **Correspondencia:** se dispone de días para cada movimiento, lo que
+    la hace muy distinta al resto, y además solo aporta unas 120
+    partidas.
+-   **Menos de 4 *plies*:** partidas en las que alguien se desconectó en
+    el primer o segundo movimiento.
+
+El umbral de 4 *plies* es una decisión arbitraria, así que se comprobó
+si cambiarlo alteraba los resultados (**análisis de sensibilidad**). La
+tabla siguiente muestra que, con distintos umbrales, los porcentajes de
+victorias, tablas y formas de terminar prácticamente no cambian. Se elige
+un umbral bajo porque entre 4 y 9 *plies* también hay partidas que
+terminan de forma legítima, como el **mate del pastor**, en el que las
+blancas dan jaque mate en solo 4 jugadas (`1.e4 e5 2.Bc4 … 4.Qxf7#`).
+
+```{r sensibilidad}
+tabla("sensibilidad_umbral_plies") |>
+  mutate(across(starts_with("pct"), \(x) percent(x, 0.01))) |>
+  knitr::kable(col.names = c("Plies mínimos", "Partidas", "% blancas",
+                             "% tablas", "% por tiempo", "% jaque mate"))
+```
+
+El conjunto final tiene **`r comma(nrow(lichess))` partidas y
+`r ncol(lichess)` variables** y se guarda en
+`data/processed/lichess_clean.rds` (con las jugadas en `jugadas_san`) y
+`lichess_clean.csv` (sin ellas).
+
+## Análisis exploratorio
+
+El análisis exploratorio consiste en resumir y representar los datos
+con tablas y gráficas para entenderlos antes de construir ningún
+modelo. Todas las figuras de esta sección se calculan sobre las
+`r comma(nrow(lichess))` partidas del conjunto limpio. El código de cada
+figura está en `analisis.R` y se puede desplegar con el botón *Show*
+justo encima de ella. Debajo de cada gráfica se incluye un recuadro
+azul con su **interpretación**.
+
+### Visión general
+
+La tabla siguiente resume cada modalidad: cuántas partidas hay, el nivel
+medio (Elo) de los jugadores, el porcentaje de partidas que ganan las
+blancas, que acaban en tablas y que ganan las negras, cuánto dura una
+partida típica (mediana de *plies*) y qué porcentaje termina por tiempo
+o por jaque mate.
+
+```{r tabla-resumen}
+resumen_modalidad |>
+  transmute(Modalidad = modalidad, Partidas = comma(partidas),
+            `Elo medio` = round(elo_medio),
+            `% blancas` = percent(pct_blancas, 0.1), `% tablas` = percent(pct_tablas, 0.1),
+            `% negras` = percent(pct_negras, 0.1),
+            `Plies (mediana)` = plies_mediana,
+            `% por tiempo` = percent(pct_por_tiempo, 0.1),
+            `% jaque mate` = percent(pct_jaque_mate, 0.1))
+```
+
+La figura siguiente tiene dos partes. A la izquierda, el número de
+partidas de cada modalidad, ordenadas de la más rápida (UltraBullet) a la
+más lenta (Classical). A la derecha, para cada modalidad, el porcentaje
+de partidas que ganan las blancas (barra clara), que terminan en tablas
+(barra gris) y que ganan las negras (barra oscura).
+
+```{r fig-01, fig.cap = "Partidas y resultado por modalidad."}
+```
+
+::: interpretacion
+**Interpretación.** En Internet se juega sobre todo rápido: Blitz (47
+%) y Bullet (32 %) concentran casi 8 de cada 10 partidas, mientras que
+las partidas lentas (Classical) son menos del 2 %. En todas las
+modalidades las blancas ganan algo más que las negras (≈ 50 % frente a
+≈ 46 %): **mover primero da una pequeña ventaja**. Los empates (tablas)
+son muy poco frecuentes, por debajo del 5 %, mucho menos que en los
+torneos profesionales presenciales, donde son habituales.
+:::
+
+### Rating Elo
+
+El **Elo** es el número que mide la fuerza de cada jugador. La figura
+siguiente muestra, para cada modalidad, cómo se reparte el Elo medio de
+las partidas. Cada forma coloreada es un **diagrama de violín**: está
+dibujado en espejo respecto a su eje central y, cuanto más ancho es en
+un valor del eje horizontal, más partidas hay con ese Elo. Dentro de
+cada violín, la caja blanca resume la misma información: la raya central
+es la mediana (el nivel "típico") y la caja abarca el 50 % central de
+las partidas.
+
+```{r fig-02, fig.cap = "Distribución del Elo."}
+```
+
+::: interpretacion
+**Interpretación.** El nivel de los jugadores baja a medida que el
+ritmo es más lento: la mediana pasa de ≈ 1710 en Bullet a ≈ 1500 en
+Classical. Es decir, **los jugadores más fuertes prefieren las partidas
+rápidas** y los menos experimentados juegan más a ritmos lentos, donde
+tienen tiempo para pensar. En todas las modalidades la mayoría de
+partidas se concentra entre 1300 y 2000 de Elo, con pocos jugadores
+muy débiles o muy fuertes. La forma irregular del violín de Classical
+se debe a que tiene muchas menos partidas.
+:::
+
+**La fórmula Elo.** Además de medir la fuerza, el Elo permite **predecir
+el resultado**: la diferencia de Elo entre dos jugadores se traduce en
+una **puntuación esperada**, es decir, cuántos puntos debería sacar de
+media cada jugador contando victoria = 1, tablas = 0,5 y derrota = 0.
+Para las blancas:
+
+$$E_{\text{blancas}} = \frac{1}{1 + 10^{-(\text{Elo}_{\text{blancas}} - \text{Elo}_{\text{negras}})/400}}$$
+
+Por ejemplo, si las blancas tienen 200 puntos más de Elo, su puntuación
+esperada es 0,76. Eso no significa que ganen siempre, sino que sacan de
+media 0,76 puntos por partida (por ejemplo, 72 victorias, 8 tablas y 20
+derrotas en 100 partidas). Si los dos tienen el mismo Elo, la puntuación
+esperada es 0,5. Esta fórmula es la base del propio sistema: tras cada
+partida el Elo se corrige según la diferencia entre el resultado y lo
+esperado ($\text{nuevo Elo} = \text{Elo} + K\,(\text{resultado} - E)$,
+donde $K$ es una constante que controla cuánto cambia el Elo en cada
+partida), de modo que, si el sistema funciona bien, la fórmula acierta
+de media. En nuestros datos, la predicción para cada partida es la
+variable `elo_esperado_blancas`.
+
+En la figura siguiente las partidas se agrupan en tramos de 50 puntos
+de diferencia de Elo (eje horizontal; los valores positivos indican que
+las blancas son más fuertes) y en cada tramo se calcula la puntuación
+media que obtuvieron las blancas (eje vertical). La **línea naranja** es
+lo que pasó en la realidad (el tamaño de los puntos indica cuántas
+partidas hay en el tramo y la banda clara, el intervalo de confianza del
+95 %); la **línea gris discontinua** es lo que predice la fórmula.
+
+```{r fig-03, fig.cap = "Resultado observado frente al esperado por la fórmula Elo."}
+```
+
+::: interpretacion
+**Interpretación.** La línea real (naranja) sigue de cerca a la teórica
+(gris): **el Elo predice bastante bien quién va a ganar**, y cuanto
+mayor es la diferencia de Elo, más probable es que gane el jugador más
+fuerte. Aun así, en los extremos los favoritos rinden algo peor de lo
+que dice la fórmula: cuando las blancas son mucho más débiles (parte
+izquierda) obtienen más puntos de lo esperado, y cuando son mucho más
+fuertes (parte derecha), algo menos. Esto indica que en la práctica
+**las sorpresas son más frecuentes** de lo que predice la teoría. Por
+todo ello, la diferencia de Elo será una variable clave para predecir
+el resultado.
+:::
+
+### Tablas, finales y duración
+
+La figura siguiente muestra el porcentaje de partidas que terminan en
+**tablas** (empate) según el nivel de los jugadores (tramo de Elo
+medio), con una línea para cada modalidad. La banda de color alrededor
+de cada línea es el intervalo de confianza del 95 %. Classical no se
+incluye porque tiene muy pocas partidas en cada tramo.
+
+```{r fig-04, fig.cap = "Tasa de tablas por nivel."}
+```
+
+::: interpretacion
+**Interpretación.** **Cuanto mayor es el nivel, más empates hay**: en
+Bullet las tablas pasan de menos del 2 % entre los jugadores de menos de
+1200 de Elo a cerca del 7 % por encima de 2400. Los jugadores fuertes
+cometen menos errores graves, así que es más fácil que ninguno de los
+dos consiga imponerse. Además, Bullet (la modalidad más rápida de las
+tres) es la que menos tablas tiene: con tan poco tiempo, casi siempre
+alguien acaba perdiendo, ya sea por un error o por el reloj. Las bandas
+de los niveles más altos son muy anchas porque hay pocas partidas, por
+lo que esos valores son menos fiables.
+:::
+
+La figura siguiente muestra **cómo termina** cada partida: por jaque
+mate (rojo), por abandono de uno de los jugadores (naranja), porque a
+uno se le acaba el tiempo (azul) o en tablas (gris). A la izquierda se
+compara por modalidad y a la derecha por nivel de los jugadores.
+
+```{r fig-05, fig.cap = "Cómo termina una partida."}
+```
+
+::: interpretacion
+**Interpretación.** **El reloj decide las partidas rápidas**: en
+UltraBullet el 77 % de las partidas termina porque a alguien se le acaba
+el tiempo, frente a solo un 13 % en Classical, donde predominan los
+abandonos. En cuanto al nivel (derecha), **cuanto mejor juegan, menos
+partidas acaban en jaque mate** (del 32 % al 21 %) y más en abandono: los
+jugadores fuertes se dan cuenta antes de que su posición está perdida y
+se rinden sin esperar a recibir el jaque mate.
+:::
+
+La figura siguiente muestra cuánto duran las partidas, medido en
+***plies*** (movimientos individuales), según su resultado. Cada caja es
+un diagrama de caja: la raya central es la duración típica (mediana) y
+la caja abarca el 50 % central de las partidas. UltraBullet no se
+incluye porque casi no tiene tablas (solo 3 partidas).
+
+```{r fig-06, fig.cap = "Longitud de las partidas por resultado."}
+```
+
+::: interpretacion
+**Interpretación.** **Las partidas que acaban en tablas duran casi el
+doble** que las que gana alguien: unos 105–110 *plies* frente a unos
+55–65, en todas las modalidades. Cuando ninguno de los dos jugadores
+consigue ventaja, la partida se alarga hasta que se quedan pocas piezas
+en el tablero y ya no es posible ganar. En cambio, ganen las blancas o
+las negras, la duración es muy parecida.
+:::
+
+### Aperturas
+
+La **apertura** es la forma de empezar la partida, es decir, los
+primeros movimientos. Las secuencias más habituales se han estudiado
+durante siglos y tienen nombre propio (los nombres aparecen en inglés
+porque así vienen en los datos: por ejemplo, *Sicilian Defense* es la
+Defensa Siciliana y *French Defense*, la Defensa Francesa). La figura
+siguiente muestra cuántas partidas hay de cada una de las 15 familias
+de apertura más jugadas.
+
+```{r fig-07, fig.cap = "Aperturas más jugadas."}
+```
+
+::: interpretacion
+**Interpretación.** **La Defensa Siciliana es con diferencia la apertura
+más jugada** (más de 5 000 partidas, un 11 % del total), casi el doble
+que la segunda, la Defensa Francesa. Aunque existen cientos de
+aperturas, unas pocas concentran gran parte de las partidas. Además, no
+todas dan los mismos resultados: con las aperturas Escocesa (*Scotch
+Game*), Ruy López e Italiana (*Italian Game*), las blancas obtienen
+alrededor de 0,53–0,56 puntos por partida, por encima de la media,
+mientras que con la Apertura Van't Kruijs (que empieza con 1.e3) y las
+defensas Siciliana y Caro-Kann los resultados están igualados o
+favorecen ligeramente a las negras.
+:::
+
+La figura siguiente muestra cuál es el **primer movimiento de las
+blancas** según el nivel de los jugadores. Por ejemplo, `e4` significa
+que las blancas empiezan moviendo un peón a la casilla e4 y `Nf3` que
+mueven un caballo a la casilla f3.
+
+```{r fig-08, fig.cap = "Primera jugada según el nivel."}
+```
+
+::: interpretacion
+**Interpretación.** **1.e4 es el primer movimiento favorito en todos
+los niveles**, pero pierde peso a medida que sube el nivel: lo juega
+casi el 65 % de los jugadores de menos de 1200 de Elo y solo un 40 %
+de los de más de 2400. Los jugadores más fuertes **varían más su forma
+de empezar** y usan más a menudo 1.d4, 1.Nf3 y 1.c4, que llevan a
+partidas más lentas y estratégicas. Así, el primer movimiento ya da
+pistas sobre el nivel de quien juega.
+:::
+
+### Observaciones sobre el tablero
+
+En la notación de los movimientos (SAN), cada jugada indica la casilla
+a la que llega la pieza: `Nf3` → f3, `exd5` → d5 (un peón de la columna
+*e* captura en d5), y el enroque `O-O` → g1 (blancas) o g8 (negras).
+Esto permite saber qué casillas del tablero se usan en cada partida sin
+necesidad de reproducir la partida entera con un programa de ajedrez.
+
+```{r eda-tablero}
+```
+
+La figura siguiente dibuja un tablero para cada una de las seis
+aperturas más jugadas. Cada casilla coloreada indica en qué porcentaje
+de las partidas alguna pieza (de cualquiera de los dos bandos) llega a
+esa casilla durante las 5 primeras jugadas de cada bando: cuanto más
+oscuro, más habitual. Solo se colorean las casillas que aparecen en al
+menos el 10 % de las partidas.
+
+```{r fig-09, fig.cap = "Huella de las seis aperturas más jugadas."}
+```
+
+::: interpretacion
+**Interpretación.** **Cada apertura deja una "huella" propia en el
+tablero**, como una firma: la Defensa Siciliana se reconoce porque las
+negras llevan un peón a c5 (100 % de las partidas), la Francesa por las
+casillas e6 y d5, la Caro-Kann por c6 y d5, y la Escandinava por la
+captura en d5. Esto demuestra que, mirando solo las casillas ocupadas en
+los primeros movimientos, se puede distinguir qué apertura se está
+jugando. Esta representación podría servir para agrupar aperturas
+automáticamente, sin necesidad de conocer sus nombres.
+:::
+
+# Aprendizaje supervisado {#supervisado}
+
+El análisis exploratorio muestra que el resultado de una partida
+depende sobre todo de la diferencia de Elo y que cada apertura parece
+tener un rendimiento distinto para las blancas. A partir de ello se
+plantean dos tareas de clasificación binaria con la misma variable
+objetivo, **¿ganan las blancas?** (las tablas cuentan como "No"), que
+se diferencian en la información disponible en el momento de predecir:
+
+| Tarea | Pregunta | Información disponible | Script |
+|----------|----------------------------|----------------------------|--------------------|
+| [1](#tarea1) | ¿Quién gana, antes de jugar? | Elo, ritmo, tipo de evento, año, hora y títulos | `supervisado_t1.R` |
+| [2](#tarea2) | ¿Quién gana, tras la apertura? | Elo, ritmo y la apertura jugada (5 jugadas por bando) | `supervisado.R` |
+
+Comparar ambas permite responder a la pregunta de fondo: **¿saber qué
+apertura se ha jugado mejora la predicción respecto a conocer solo a
+los jugadores?**
+
+## Metodología común
+
+Las dos tareas siguen la misma metodología. Todos los modelos se
+entrenan con **caret** (`train()`), que da una
+interfaz común a modelos muy distintos y automatiza la validación
+cruzada y la búsqueda de hiperparámetros.
+
+**Validación cruzada de 5 particiones** (`trainControl(method = "cv",
+number = 5)`). El entrenamiento se divide en 5 partes; cada combinación
+de hiperparámetros se entrena 5 veces con 4 partes y se evalúa en la
+restante. Se elige la combinación con mejor media y caret reentrena con
+ella el modelo sobre todo el entrenamiento. Antes de cada `train()` se
+fija la misma semilla, de modo que todos los modelos se evalúan sobre
+las mismas particiones y se pueden comparar directamente.
+
+**Métrica: AUC.** Cada modelo devuelve una **probabilidad** de que
+ganen las blancas. Para convertirla en una predicción "Si"/"No" hay que
+fijar un umbral (normalmente 0,5), y cada umbral da una
+**sensibilidad** o *tpr* (proporción de victorias blancas detectadas) y
+una **tasa de falsos positivos** o *fpr* (proporción de partidas que no
+ganan las blancas pero el modelo dice que sí). La **curva ROC** dibuja
+*tpr* frente a *fpr* para todos los umbrales, y el **AUC** es el área
+bajo esa curva: la probabilidad de que, tomando al azar una partida que
+ganan las blancas y otra que no, el modelo dé mayor probabilidad a la
+primera. Un AUC de 0,5 es azar y 1 es una clasificación perfecta. Se
+optimiza el AUC (`metric = "ROC"`, con `summaryFunction =
+twoClassSummary`) porque no depende del umbral y evalúa la calidad de
+las probabilidades. Además se informa de la **accuracy** (% de
+aciertos), el **kappa** (acierto corregido por el que se obtendría por
+azar) y la sensibilidad y especificidad con umbral 0,5.
+
+**Curvas ROC con ROCR.** Como en las prácticas de clase, en el test
+las curvas ROC y el AUC se calculan con **ROCR**:
+`prediction(probabilidades, etiquetas)` crea el objeto de predicción y
+`performance(pred, "tpr", "fpr")` y `performance(pred, "auc")` dan la
+curva y el área. `performance(pred, "acc")` da la accuracy para cada
+umbral.
+
+### Modelo de referencia: la fórmula Elo
+
+Antes de entrenar nada conviene saber cuánto se puede acertar "gratis".
+La fórmula Elo ya da una probabilidad para cada partida:
+
+$$P(\text{ganan las blancas}) \approx E_{\text{blancas}} = \frac{1}{1 + 10^{-(\text{Elo}_{\text{blancas}} - \text{Elo}_{\text{negras}})/400}}$$
+
+No requiere entrenamiento: cualquier modelo que no la supere no aporta
+nada. (Estrictamente $E$ es la puntuación esperada, que cuenta las
+tablas como medio punto, pero con menos de un 5 % de tablas es una muy
+buena aproximación de la probabilidad de ganar.)
+
+## Tarea 1 · ¿Quién gana, antes de jugar? {#tarea1}
+
+### Planteamiento
+
+> **Con la información disponible antes de la primera jugada, ¿se puede
+> predecir si ganarán las blancas? ¿Mejora algo a la fórmula Elo?**
+
+Se usan **todas las partidas** del conjunto limpio y solo las variables
+que se conocen antes de empezar:
+
+| Variable | Qué representa |
+|-------------|------------------------------------------|
+| `elo_diff`, `elo_medio` | Diferencia (blancas − negras) y media del Elo |
+| `modalidad`, `tc_base_s`, `tc_inc_s` | Ritmo de juego y control de tiempo (base e incremento en segundos) |
+| `tipo_evento` | Partida libre, torneo arena o torneo suizo |
+| `hay_titulado` | Si alguno de los jugadores tiene título |
+| `anio`, `hora_utc` | Año y hora UTC de la partida |
+
+Se descarta todo lo demás: el resultado; lo que describe el desarrollo
+o el final de la partida (jugadas, número de plies, jaque mate,
+terminación, relojes, evaluación del motor), porque usarlo sería ***data
+leakage***; la apertura, que sale de las jugadas (es justo lo que añade
+la tarea 2); y las variables redundantes (`WhiteElo` y `BlackElo` son
+combinación de `elo_medio` y `elo_diff`; `elo_esperado_blancas` y
+`elo_tramo` son transformaciones suyas). No hay valores perdidos, así
+que no hace falta imputar.
+
+```{r t1-datos}
+```
+
+### Partición y preprocesamiento
+
+Los datos se dividen con `createDataPartition()` en un **80 % de
+entrenamiento y un 20 % de test**, de forma estratificada, igual que
+en la tarea 2.
+
+El preprocesamiento se ajusta **solo con el entrenamiento** y después
+se aplica igual al test:
+
+- **Codificación *one-hot*** con `dummyVars(fullRank = TRUE)`: cada
+  variable categórica se convierte en indicadoras 0/1, dejando una
+  categoría como referencia.
+- **Eliminación de variables casi constantes** con `nearZeroVar()`: se
+  descartan `r paste(make.names(colnames(suppressWarnings(predict(dummy, train_raw))))[nzv_t1], collapse = " y ")`,
+  que casi siempre valen lo mismo (los torneos suizos y los jugadores
+  titulados son muy raros) y no ayudan a distinguir partidas.
+- **No se escala**: glmnet estandariza las variables internamente y los
+  árboles no dependen de la escala.
+
+Quedan `r ncol(train_x)` predictores.
+
+```{r t1-particion}
+```
+
+```{r t1-preproceso}
+```
+
+### Líneas base
+
+Se usan dos referencias que no requieren entrenamiento:
+
+- **Clase mayoritaria**: predecir siempre la clase más frecuente. Como
+  las clases están equilibradas, acierta un
+  `r percent(acc_mayoritaria, 0.1)`.
+- **Fórmula Elo**: predecir que ganan las blancas si su Elo es mayor
+  (`elo_diff` > 0). Para el AUC se usa `elo_diff` como puntuación, que
+  ordena las partidas igual que la probabilidad de la fórmula Elo.
+
+```{r t1-baselines}
+```
+
+### Modelos
+
+Se comparan dos modelos, uno lineal y otro no lineal:
+
+- **Red elástica** (`glmnet`): regresión logística penalizada. La
+  penalización reduce los coeficientes hacia 0 para evitar el
+  sobreajuste y está controlada por dos hiperparámetros: `lambda`
+  (intensidad de la penalización) y `alpha` (tipo: 0 = *ridge*, que
+  encoge todos los coeficientes; 1 = *lasso*, que puede anular algunos
+  y así selecciona variables; valores intermedios combinan ambos). Se
+  prueban 3 valores de `alpha` y 8 de `lambda`.
+- **Random forest** (`rf`): 200 árboles con hojas de al menos 50
+  partidas (`nodesize = 50`) para acotar el coste, ajustando `mtry`
+  (variables candidatas en cada división) entre 2, 4 y 6.
+
+```{r t1-entrenamiento}
+```
+
+### Validación cruzada
+
+```{r t1-comparativa-cv}
+```
+
+La red elástica obtiene mejor AUC medio en validación cruzada
+(`r number(tabla_cv_t1$AUC_medio[tabla_cv_t1$modelo == "GLMNET"], 0.001)`
+frente a
+`r number(tabla_cv_t1$AUC_medio[tabla_cv_t1$modelo == "RF"], 0.001)`
+del random forest). Los hiperparámetros elegidos son
+`alpha` = `r m_glmnet_t1$bestTune$alpha` (mezcla de *ridge* y *lasso*) y
+`lambda` = `r signif(m_glmnet_t1$bestTune$lambda, 2)`. Lo revelador son
+los coeficientes del modelo final:
+
+```{r t1-coeficientes}
+coefs_t1 <- coef(m_glmnet_t1$finalModel, m_glmnet_t1$bestTune$lambda) |>
+  as.matrix() |>
+  as.data.frame() |>
+  rownames_to_column("Variable") |>
+  rename(Coeficiente = 2)
+coefs_t1 |>
+  mutate(Coeficiente = if_else(Coeficiente == 0, "0 (anulada)",
+                               formatC(Coeficiente, format = "g", digits = 2)))
+```
+
+La parte *lasso* de la penalización **anula
+`r sum(coefs_t1$Coeficiente[-1] == 0)` de las
+`r nrow(coefs_t1) - 1` variables**: el ritmo, el control de tiempo, el
+tipo de evento y el año no aportan nada. Solo sobreviven `elo_diff` y,
+con coeficientes despreciables, `elo_medio` (prácticamente 0) y
+`hora_utc` (`r formatC(coefs_t1$Coeficiente[coefs_t1$Variable == "hora_utc"], format = "g", digits = 2)`
+por hora en escala logit, que cambia la probabilidad de ganar en menos
+de un punto porcentual entre la primera y la última hora del día). Es
+decir, la validación cruzada prefiere un modelo que **en la práctica
+solo usa la diferencia de Elo**. En el random forest el mejor `mtry` es
+`r m_rf_t1$bestTune$mtry`.
+
+### Evaluación en test
+
+```{r t1-test, results = "hide"}
+```
+
+```{r t1-tabla-test}
+resultados_test_t1 |>
+  mutate(across(c(accuracy, sensibilidad, especificidad), \(x) if_else(is.na(x), "—", percent(x, 0.1))),
+         across(c(kappa, auc), \(x) if_else(is.na(x), "—", number(x, 0.001)))) |>
+  rename(Modelo = modelo, Accuracy = accuracy, Kappa = kappa, Sensibilidad = sensibilidad,
+         Especificidad = especificidad, AUC = auc)
+```
+
+```{r fig-10, fig.cap = "Figura 10. Curvas ROC en test de la tarea 1 (ROCR)."}
+```
+
+- Los dos modelos superan claramente a la clase mayoritaria (≈ 59 %
+  frente a 50 % de accuracy), pero **ninguno supera a la fórmula Elo**.
+- La red elástica tiene **prácticamente el mismo AUC que la fórmula
+  Elo**
+  (`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "GLMNET"], 0.0001)`
+  frente a
+  `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "Fórmula Elo"], 0.0001)`):
+  como en la práctica solo usa `elo_diff`, ordena las partidas casi
+  igual que la fórmula, y sus curvas ROC coinciden.
+- El random forest queda algo por debajo
+  (`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "RF"], 0.001)`):
+  su flexibilidad no aporta nada y lo hace un poco peor que la regla
+  más simple.
+
+### Importancia de variables
+
+```{r fig-11, fig.cap = "Figura 11. Importancia de variables en el random forest de la tarea 1."}
+```
+
+`elo_diff` es con diferencia la variable más importante, seguida de
+`elo_medio`. `hora_utc`, `anio` y el control de tiempo aparecen por
+encima de la modalidad y el tipo de evento, pero hay que interpretarlo
+con cautela: la importancia del random forest **favorece a las
+variables continuas**, que ofrecen muchos puntos de corte posibles,
+frente a las indicadoras 0/1. Que la red elástica las anule o las deje
+con coeficientes despreciables confirma que no aportan información
+útil.
+
+### Conclusiones de la tarea 1
+
+- Antes de jugar se puede predecir si ganan las blancas con un AUC
+  ≈ `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "GLMNET"], 0.01)`
+  y una accuracy ≈
+  `r percent(resultados_test_t1$accuracy[resultados_test_t1$modelo == "GLMNET"], 1)`,
+  pero **toda esa capacidad predictiva procede de la diferencia de
+  Elo**.
+- La red elástica selecciona por sí sola, en la práctica, `elo_diff`
+  como única variable, y el resultado equivale a la fórmula Elo. El
+  ritmo, el tipo de evento, el año, la hora y los títulos no aportan
+  nada.
+- Esto justifica que la tarea 2 parta solo del Elo y la modalidad y se
+  centre en medir qué añade la apertura.
+
+## Tarea 2 · ¿Quién gana tras la apertura? {#tarea2}
+
+### Planteamiento de la pregunta
+
+La tarea 1 muestra que, antes de jugar, solo la diferencia de Elo
+ayuda a predecir el resultado. En el análisis exploratorio, sin
+embargo, cada apertura parecía tener un rendimiento distinto para las
+blancas: las aperturas abiertas (Escocesa, Ruy López, Italiana) les dan
+ventaja y la Siciliana o la Caro-Kann la reducen. La pregunta es:
+
+> **Conocidos el nivel de los jugadores, el ritmo de juego y la apertura
+> que se ha jugado, ¿se puede predecir si ganarán las blancas? ¿Aporta
+> la apertura información útil más allá del Elo?**
+
+| Elemento | Decisión |
+|------------------------------|------------------------------------------|
+| Unidad de análisis | Una partida |
+| Variable objetivo | `blancas_ganan`: "Si" si ganan las blancas, "No" si ganan las negras o hay tablas |
+| Momento de la predicción | Al terminar la apertura (10 plies, 5 jugadas por bando) |
+| Variables predictoras | `elo_diff`, `elo_medio`, `modalidad` y `apertura` |
+
+### Datos y variables
+
+**Partidas.** Se descartan las partidas que terminan en 10 plies o
+menos (desconexiones, abandonos tempranos y miniaturas como el mate del
+pastor): su resultado ya se conoce cuando se sabe qué apertura se ha
+jugado y no tiene sentido predecirlo.
+
+**Variables.** Se usa el conjunto **más pequeño** que permite responder
+a la pregunta:
+
+| Variable | Qué representa | Por qué |
+|-------------|----------------------------------|-------------------------------|
+| `elo_diff` | Elo de las blancas − Elo de las negras | Es el factor que más explica el resultado (figura 3) |
+| `elo_medio` | Media del Elo de ambos | El nivel cambia el juego: más tablas, menos errores (figuras 4 y 5) |
+| `modalidad` | Ritmo de juego (Bullet, Blitz…) | Cuanto más rápido, más partidas se deciden por el reloj (figura 5) |
+| `apertura` | Familia de apertura: las 15 más jugadas y el resto en "Otras" | Es la variable cuyo efecto se quiere medir |
+
+Todas se conocen al acabar la apertura, así que no hay ***data
+leakage***: no se usa nada de lo que pasa después (longitud de la
+partida, terminación, reloj final…), que sí delataría el resultado.
+
+**Variables que se probaron y se descartaron.** En una primera versión
+se añadieron más variables: el resto del contexto (control de tiempo,
+año, hora, tipo de evento, jugadores titulados, que en la tarea 1 ya
+resultaron inútiles), la letra ECO, la
+primera jugada, rasgos de las 5 primeras jugadas (capturas, jaques,
+enroque…) y la **huella en el tablero** (un indicador 0/1 por casilla
+y bando, unas 40 variables). Con la regresión logística el AUC en test
+fue **el mismo (0,657) con 4 variables que con 88**: ninguna de ellas
+aportaba información. Además complicaban el análisis (filtros de
+varianza casi nula, submuestras por coste computacional) y perjudicaban
+a modelos sensibles a variables irrelevantes, como k-NN, que con ellas
+no superaba al azar. Por eso se eliminaron, siguiendo el principio de
+usar el modelo más sencillo que responde a la pregunta. La huella en el
+tablero sí es la representación adecuada para la parte
+[no supervisada](#no-supervisado), donde se usa para agrupar aperturas.
+
+```{r sup-datos}
+```
+
+Quedan **`r comma(nrow(datos))` partidas** (se descartan
+`r comma(nrow(lichess) - nrow(datos))`), con un
+`r percent(mean(datos$blancas_ganan == "Si"), 0.1)` de victorias
+blancas. La apertura de referencia, la más jugada, es la
+**`r levels(datos$apertura)[1]`**.
+
+### Partición entrenamiento / test
+
+Los datos se dividen con `caret::createDataPartition()` en un **80 %
+de entrenamiento** y un **20 % de test**, de forma estratificada para
+que las dos partes tengan la misma proporción de victorias blancas. El
+test se aparta y **no se usa para nada** hasta la evaluación final: ni
+para elegir hiperparámetros ni para elegir modelo. Es lo que permite
+estimar honestamente cómo funcionaría el modelo con partidas nuevas.
+
+```{r sup-particion}
+```
+
+### Modelos
+
+```{r sup-control}
+```
+
+```{r sup-referencia}
+```
+
+
+Se comparan cuatro familias de modelos vistas en clase, de complejidad
+creciente.
+
+#### Regresión logística
+
+Modela el logaritmo de la razón de probabilidades (*log-odds*) de que
+ganen las blancas como una combinación lineal de las variables,
+$\log\frac{p}{1-p} = \beta_0 + \beta_1 x_1 + \dots$. Es interpretable y
+no tiene hiperparámetros. Las variables categóricas (`modalidad`,
+`apertura`) se convierten en variables indicadoras (*dummies*), con una
+categoría de referencia.
+
+Se entrena también **la misma logística sin la variable `apertura`**.
+Comparar ambas es la forma más directa de medir cuánto aporta la
+apertura.
+
+```{r sup-glm}
+```
+
+#### Árbol de decisión: índice de Gini frente a ganancia de información
+
+Un árbol divide las partidas de forma recursiva con preguntas del tipo
+"¿`elo_diff` ≥ 24?" y asigna a cada hoja la proporción de victorias
+blancas de las partidas de entrenamiento que caen en ella. En cada nodo
+elige la división que deja los grupos hijos más "puros", y la pureza se
+puede medir de dos formas, igual que en la práctica de clase:
+
+- **Índice de Gini** (CART, opción por defecto de `rpart`):
+  $1 - \sum_k p_k^2$.
+- **Ganancia de información** (la heurística de ID3/C4.5,
+  `parms = list(split = "information")`): reducción de la entropía
+  $-\sum_k p_k \log_2 p_k$.
+
+Un árbol sin límite memoriza el entrenamiento (**sobreajuste**), así
+que se poda con el **parámetro de complejidad `cp`**: una división solo
+se mantiene si mejora el ajuste al menos en `cp`. caret elige `cp` por
+validación cruzada entre
+`r paste(format(grid_cp$cp, scientific = FALSE, drop0trailing = TRUE), collapse = ", ")`.
+
+```{r sup-arbol}
+```
+
+Los dos criterios dan prácticamente el mismo resultado (sus curvas se
+superponen en la figura 13): ambos alcanzan el máximo AUC en validación
+cruzada con **cp = `r format(m_gini$bestTune$cp, scientific = FALSE)`**
+(`r auc_cv("Árbol (Gini)")` con Gini y
+`r auc_cv("Árbol (ganancia de información)")` con ganancia de
+información). Igual que en la práctica de clase, el criterio de división
+influye poco; lo que de verdad importa es **la poda**: con `cp` muy
+pequeño el árbol crece hasta memorizar el ruido del entrenamiento y el
+AUC baja (**sobreajuste**); con `cp` grande se queda en muy pocas
+divisiones y tampoco distingue bien (**infraajuste**).
+
+El árbol elegido es demasiado grande para dibujarlo, así que para ver
+su estructura se ajusta directamente con `rpart` el mismo árbol (Gini)
+limitado a **profundidad 3** y se dibuja con `fancyRpartPlot()` del
+paquete rattle, como en clase. Cada nodo indica la clase mayoritaria,
+la proporción de "No" y "Si" y el % de partidas de entrenamiento que
+llegan a él:
+
+```{r fig-12, fig.cap = "Figura 12. Árbol de decisión (Gini) de profundidad 3."}
+```
+
+Las 7 divisiones utilizan **únicamente `elo_diff`**: ni la apertura,
+ni la modalidad, ni el nivel medio aparecen. El árbol se limita a
+reconstruir "a escalones" la curva de la fórmula Elo: con más de 317
+puntos de ventaja las blancas ganan el 87 % de las partidas y con más de
+301 de desventaja solo el 12 %. El primer corte no está en 0 sino en
++24 puntos: con Elo igualado las blancas ganan algo menos de la mitad
+de las partidas porque las tablas cuentan como "No". Es un primer
+indicio de la conclusión principal: **la apertura apenas añade
+información al Elo**.
+
+#### k vecinos más cercanos (k-NN)
+
+k-NN no construye un modelo: para clasificar una partida busca las *k*
+partidas de entrenamiento más parecidas (distancia euclídea) y devuelve
+la proporción de ellas que ganaron las blancas. Como se basa en
+distancias, las variables deben estar en la misma escala: si no,
+`elo_medio` (cientos de puntos) dominaría a las indicadoras 0/1. Igual
+que en la práctica de clase se **normalizan al rango [0, 1]**
+(min-max), aquí con `preProcess = "range"` de caret, que calcula el
+mínimo y el máximo dentro de cada partición de la validación cruzada.
+El hiperparámetro es *k*: con pocos vecinos la predicción sigue el
+ruido de unas pocas partidas y con muchos se suaviza.
+
+```{r sup-knn}
+```
+
+#### Random forest
+
+Un random forest promedia muchos árboles (aquí 200), cada uno entrenado
+con una muestra *bootstrap* de las partidas y eligiendo en cada
+división entre solo `mtry` variables al azar. Al promediar árboles
+distintos se reduce la varianza de un árbol individual. Se ajusta
+`mtry`.
+
+```{r sup-rf}
+```
+
+#### Ajuste de hiperparámetros
+
+```{r fig-13, fig.cap = "Figura 13. Ajuste de hiperparámetros por validación cruzada."}
+```
+
+- **Árboles** (izquierda): el AUC es máximo en un `cp` intermedio y
+  baja hacia los dos extremos, el compromiso entre sobreajuste e
+  infraajuste descrito arriba.
+- **k-NN** (centro): con pocos vecinos (k = 5) el AUC es bajo porque la
+  probabilidad se estima con muy pocas partidas, y el resultado de una
+  partida es muy ruidoso. Mejora hasta k ≈ `r m_knn$bestTune$k` y luego
+  baja ligeramente, cuando los vecinos ya incluyen partidas poco
+  parecidas.
+- **Random forest** (derecha): el mejor valor es `r paste("mtry =", m_rf$bestTune$mtry)`:
+  con muy pocas variables candidatas muchas
+  divisiones no pueden usar `elo_diff`, y con muchas los árboles se
+  parecen demasiado entre sí.
+
+### Comparación de modelos en validación cruzada
+
+```{r sup-modelos, results = "hide"}
+```
+
+```{r tabla-cv}
+resumen_cv |>
+  transmute(Modelo = modelo, `Hiperparámetros elegidos` = hiperparametros,
+            `AUC (CV)` = paste0(number(auc_cv, 0.001), " ± ", number(auc_cv_sd, 0.001)))
+```
+
+```{r fig-14, fig.cap = "Figura 14. AUC de cada modelo en las 5 particiones de la validación cruzada."}
+```
+
+La **regresión logística** es el mejor modelo en validación cruzada y
+también el más estable entre particiones. Árboles y random forest
+quedan empatados por debajo y k-NN es el último. Que el modelo más
+sencillo gane a los flexibles tiene una explicación: la relación entre
+la variable dominante (`elo_diff`) y el resultado es **suave y
+monótona** (la curva de la figura 3), justo la forma que una regresión
+logística representa de manera exacta, mientras que árboles y random
+forest solo pueden aproximarla a escalones.
+
+### Evaluación final en test (ROCR)
+
+Una vez elegido cada modelo, se evalúa **una única vez** sobre las
+`r comma(nrow(test))` partidas de test.
+
+```{r sup-test, results = "hide"}
+```
+
+```{r tabla-test}
+metricas_test |>
+  transmute(Modelo = modelo, AUC = number(auc, 0.001), Accuracy = percent(accuracy, 0.1),
+            Kappa = number(kappa, 0.001), Sensibilidad = percent(sensibilidad, 0.1),
+            Especificidad = percent(especificidad, 0.1))
+```
+
+```{r fig-15, fig.cap = "Figura 15. Curvas ROC en test calculadas con ROCR."}
+```
+
+Los resultados en test confirman los de la validación cruzada, lo que
+indica que los modelos no están sobreajustados:
+
+- La **regresión logística** obtiene un AUC de
+  `r auc_test("Regresión logística")`, **el mismo que la fórmula Elo**
+  (`r auc_test("Fórmula Elo")`), que no ha visto ningún dato de
+  entrenamiento: sus curvas ROC están superpuestas.
+- Árboles, random forest y k-NN quedan por debajo (AUC entre
+  `r auc_test("k-NN")` y `r auc_test("Árbol (ganancia de información)")`).
+  Las curvas de los árboles tienen tramos rectos porque solo producen
+  unas pocas probabilidades distintas (una por hoja).
+
+Un AUC de ≈ 0,66 significa que, tomando una partida que ganan las
+blancas y otra que no, el modelo da mayor probabilidad a la primera en
+2 de cada 3 casos. La accuracy ronda el
+`r met_test("Regresión logística", "accuracy")` (frente al 50 % de
+predecir siempre la misma clase) y el kappa ≈ 0,2 indica un acuerdo
+débil más allá del azar. Es un rendimiento modesto, pero es el techo
+esperable: Lichess empareja a jugadores de nivel parecido (en la mitad
+de las partidas de test la diferencia de Elo es menor de
+`r round(median(abs(test$elo_diff)))` puntos), y a igualdad de nivel
+una partida de ajedrez online es casi una moneda al aire.
+
+**Matriz de confusión del mejor modelo (`r mejor`) con umbral 0,5**
+(filas: predicción; columnas: resultado real):
+
+```{r matriz-confusion}
+cm_mejor$table |>
+  as.data.frame.matrix() |>
+  rownames_to_column("Predicción") |>
+  rename(`Real: Si` = Si, `Real: No` = No)
+```
+
+De las `r comma(sum(cm_mejor$table[, "Si"]))` partidas de test que
+ganaron las blancas, el modelo acierta
+`r comma(cm_mejor$table["Si", "Si"])` (**sensibilidad**
+`r met_test(mejor, "sensibilidad")`); de las
+`r comma(sum(cm_mejor$table[, "No"]))` que no ganaron, acierta
+`r comma(cm_mejor$table["No", "No"])` (**especificidad**
+`r met_test(mejor, "especificidad")`). Los errores están repartidos de
+forma equilibrada, como cabe esperar con clases balanceadas y umbral
+0,5.
+
+#### Elección del umbral
+
+```{r fig-16, fig.cap = "Figura 16. Accuracy en test según el umbral de decisión (ROCR)."}
+```
+
+Con `performance(pred, "acc")` de ROCR se calcula la accuracy para
+todos los umbrales posibles. Para ambos modelos es máxima muy cerca de
+0,5 (`r paste0(number(mejor_umbral$umbral, 0.001), " para la ", str_replace(mejor_umbral$modelo, "^.", tolower), collapse = " y ")`)
+y la mejora respecto a 0,5 es de unas décimas de punto. Como las dos
+clases están equilibradas y ambos errores tienen el mismo coste, **0,5
+es el umbral adecuado**. Lejos de 0,5 la accuracy cae hacia el 50 % de
+predecir siempre la misma clase (línea discontinua).
+
+### ¿Cuánto aporta la apertura?
+
+Para responder a la pregunta se compara, **sobre las mismas partidas
+de test**, la regresión logística con apertura frente a la misma
+logística sin ella y frente a la fórmula Elo. Las diferencias de AUC son
+pequeñas, así que cada una se acompaña de un **intervalo de confianza
+del 95 % por *bootstrap***: se remuestrea el test con reemplazamiento
+500 veces, se recalcula la diferencia de AUC en cada remuestra (con
+ROCR) y se toman los percentiles 2,5 % y 97,5 %. Si el intervalo no
+contiene el 0, la diferencia es estadísticamente significativa.
+
+```{r sup-aporte, results = "hide"}
+```
+
+```{r tabla-aporte}
+aporte |>
+  transmute(`Comparación` = comparacion, `Diferencia de AUC` = number(diferencia, 0.0001),
+            `IC 95 %` = paste0("[", number(ic_inf, 0.0001), ", ", number(ic_sup, 0.0001), "]"))
+```
+
+**Ninguna diferencia es significativa**: los dos intervalos contienen
+el 0 y las diferencias son del orden de diezmilésimas de AUC. Es decir,
+añadir la apertura no mejora a la misma logística sin ella, y el
+modelo entrenado no mejora a la fórmula Elo, que no usa ningún dato de
+entrenamiento.
+
+#### Efecto de cada apertura
+
+La regresión logística permite ver además el efecto de cada apertura
+**a igualdad de Elo y modalidad**. El coeficiente de cada familia se
+expresa como *odds ratio* respecto a la apertura de referencia (la
+`r ref_apertura`): un valor de 1,10 significa que las probabilidades a
+favor de que ganen las blancas son un 10 % mayores con esa apertura.
+
+```{r fig-17, fig.cap = "Figura 17. Efecto de cada apertura en la regresión logística."}
+```
+
+- La mayoría de las aperturas **no tienen un efecto significativo**
+  (intervalo que cruza el 1). Solo
+  `r sum(efecto_aperturas$significativa)` de las
+  `r nrow(efecto_aperturas)` categorías tienen *p* < 0,05, entre ellas
+  la **Escocesa** y la **Ruy López** (odds ratio
+  `r number(efecto_aperturas$or[efecto_aperturas$apertura == "Scotch Game"], 0.01)` y
+  `r number(efecto_aperturas$or[efecto_aperturas$apertura == "Ruy Lopez"], 0.01)`
+  respecto a la Siciliana), lo que coincide con lo observado en el
+  análisis exploratorio.
+- Esos efectos son **modestos y afectan a pocas partidas**. Según la
+  propia logística, el de la Escocesa equivale a unos
+  `r round(log(efecto_aperturas$or[efecto_aperturas$apertura == "Scotch Game"]) / abs(coefs_glm["elo_diff", "Estimate"]))`
+  puntos de diferencia de Elo, pero la Escocesa y la Ruy López juntas
+  solo suman el
+  `r percent(mean(datos$apertura %in% c("Scotch Game", "Ruy Lopez")), 0.1)`
+  de las partidas, mientras que la diferencia de Elo varía en cientos de
+  puntos entre partidas (desviación típica de
+  `r round(sd(datos$elo_diff))`). Para el resto de aperturas el efecto
+  es de pocos puntos y no significativo. Por eso, aunque existen, apenas
+  cambian la ordenación de las partidas y no mejoran el AUC.
+- Tampoco `elo_medio` ni `modalidad` resultan significativos
+  (*p* = `r number(coefs_glm["elo_medio", "Pr(>|z|)"], 0.01)` para
+  `elo_medio`): a la hora de predecir quién gana, **solo importa la
+  diferencia de Elo** (*z* =
+  `r number(abs(coefs_glm["elo_diff", "z value"]), 0.1)`).
+- El coeficiente de `elo_diff`
+  (`r number(abs(coefs_glm["elo_diff", "Estimate"]), 0.0001)` por punto
+  de Elo en escala logit) es algo menor que la pendiente implícita en la
+  fórmula Elo (ln 10 / 400 ≈ 0,0058): el modelo aprende que **el
+  favorito rinde algo menos de lo que predice la fórmula**, como se
+  observó en la figura 3. Como el AUC solo depende del orden de las
+  probabilidades y ambas crecen con `elo_diff`, el AUC es el mismo.
+
+### Conclusiones de la tarea 2
+
+- **Respuesta a la pregunta:** tras la apertura se puede predecir si
+  ganan las blancas con un AUC de `r auc_test("Regresión logística")` y
+  una accuracy del `r met_test("Regresión logística", "accuracy")`, pero
+  toda esa capacidad predictiva procede de la **diferencia de Elo**.
+  Conocer la apertura no la mejora: la diferencia de AUC con y sin ella
+  es prácticamente cero y no es significativa.
+- Algunas aperturas (Escocesa, Ruy López) sí favorecen ligeramente a
+  las blancas, pero su efecto equivale a unas decenas de puntos de Elo
+  y afecta a muy pocas partidas, así que no mejora la predicción.
+- El mejor modelo es el más sencillo, la **regresión logística**, que
+  iguala a la fórmula Elo. Árboles, random forest y k-NN no aportan
+  nada porque la relación entre el Elo y el resultado es suave y
+  monótona. Entre los árboles, Gini y ganancia de información dan el
+  mismo resultado: lo que importa es la poda.
+- Se ha seguido el principio de usar el modelo más simple que responde
+  a la pregunta: variables adicionales (huella en el tablero, rasgos de
+  juego, ECO, primera jugada…) se probaron y se descartaron porque no
+  cambiaban el AUC y solo complicaban el análisis.
+
+## Conclusiones del análisis supervisado
+
+Las dos tareas llegan a la misma conclusión por caminos distintos:
+
+| | Tarea 1 · antes de jugar | Tarea 2 · tras la apertura |
+|------------------------|-------------------------|-------------------------|
+| Partidas | Todas | Las de más de 10 plies |
+| Partición | 80 % – 20 % | 80 % – 20 % |
+| Mejor modelo | Red elástica | Regresión logística |
+| AUC del mejor modelo en test | `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "GLMNET"], 0.001)` | `r auc_test("Regresión logística")` |
+| AUC de la fórmula Elo en el mismo test | `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "Fórmula Elo"], 0.001)` | `r auc_test("Fórmula Elo")` |
+| ¿Supera a la fórmula Elo? | No (en la práctica solo usa `elo_diff`) | No (diferencia no significativa) |
+
+- **Solo importa la diferencia de Elo.** Ni el contexto de la partida
+  (tarea 1) ni la apertura (tarea 2) mejoran a la fórmula Elo, y los
+  modelos más flexibles (árboles, random forest, k-NN) lo hacen algo
+  peor que los lineales.
+- La diferencia de AUC entre las dos tareas **no se debe a la
+  apertura**: la propia fórmula Elo pasa de
+  `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "Fórmula Elo"], 0.001)`
+  a `r auc_test("Fórmula Elo")` de un test a otro, porque son partidas
+  distintas (la tarea 2 excluye las que terminan en 10 plies o menos,
+  así que su partición aleatoria es otra). La comparación justa es la de la tarea 2, con y
+  sin apertura sobre las mismas partidas, y ahí la diferencia es nula.
+
+# Aprendizaje no supervisado: agrupación de aperturas {#no-supervisado}
+
+## Planteamiento de la pregunta
+
+En el análisis exploratorio (figura 9) se vio que cada apertura deja una
+"huella" reconocible en el tablero: la Siciliana se define por c5, la
+Francesa por e6–d5, la Caro-Kann por c6–d5… Los ajedrecistas clasifican
+las aperturas con el código **ECO** (letras A–E), pero esa clasificación
+es en parte histórica. La pregunta es:
+
+> **¿Se pueden agrupar las aperturas solo a partir de las casillas que
+> ocupa cada bando en sus 5 primeras jugadas, sin usar su nombre ni su
+> código ECO? ¿Los grupos coinciden con la clasificación ECO o con la
+> primera jugada?**
+
+Es un problema **no supervisado**: no hay variable objetivo. El nombre
+de la apertura, el ECO, la primera jugada y el resultado **no se usan
+para agrupar**; solo se usan después para interpretar los grupos. El
+proceso tiene tres pasos:
+
+1. Describir cada apertura por su huella en el tablero.
+2. Elegir el número de grupos y agrupar con **k-means**.
+3. Comprobar los grupos con un **clustering jerárquico**.
+
+## Datos: la huella de cada apertura
+
+Se agrupan **familias de apertura** (por ejemplo, "Sicilian Defense" o
+"Queen's Gambit Declined"), no partidas sueltas: interesa la estructura
+típica de cada apertura, y al promediar muchas partidas se elimina el
+ruido de cada una. Se usan las familias con al menos `r MIN_PARTIDAS`
+partidas, para que la huella media sea estable.
+
+Cada familia se describe con un vector de 128 valores: para cada
+casilla y cada bando, la **proporción de partidas de esa familia en
+que el bando lleva alguna pieza a la casilla en sus 5 primeras
+jugadas** (`b_e4` = blancas llegan a e4; `n_c5` = negras llegan a c5).
+Se calcula con la función `huella_casillas()` (en
+`funciones_ajedrez.R`), que extrae de cada jugada SAN su casilla de
+destino, y es la misma información que se dibujó en la figura 9.
+
+Resultan **`r nrow(X)` familias** que reúnen
+`r comma(sum(huella_ap$partidas))` partidas
+(`r percent(sum(huella_ap$partidas) / nrow(lichess), 1)` del total),
+descritas por `r ncol(X)` casillas (dos de las 128 no se alcanzan
+nunca). Como todas las variables son proporciones entre 0 y 1 están ya
+en la misma escala y **no hace falta normalizarlas**, a diferencia de
+k-NN en la parte supervisada. Normalizarlas sería incluso
+contraproducente: daría el mismo peso a una casilla que casi nunca se
+visita que a e4 o d5, que son las que definen las aperturas.
+
+```{r ns-datos}
+```
+
+## Número de grupos
+
+**k-means** reparte las aperturas en *k* grupos minimizando la suma de
+distancias (euclídeas) al cuadrado de cada apertura al centro de su
+grupo. Parte de centros aleatorios y alterna dos pasos (asignar cada
+apertura al centro más cercano y recalcular los centros) hasta que no
+cambia nada. Como el resultado depende del punto de partida, se repite
+con **50 inicializaciones** (`nstart = 50`) y se queda la mejor.
+
+*k* hay que fijarlo de antemano. Se prueba k = 2…15 con dos criterios:
+
+- **Método del codo**: suma de cuadrados intra-grupo. Siempre baja al
+  aumentar *k*; se busca el punto a partir del cual deja de bajar
+  mucho.
+- **Silueta media**: para cada apertura compara su distancia media a
+  las de su grupo (*a*) con la distancia media al grupo vecino más
+  cercano (*b*): $s = (b - a)/\max(a, b)$. Vale cerca de 1 si la
+  apertura está bien agrupada, cerca de 0 si está en la frontera entre
+  dos grupos y es negativa si estaría mejor en otro.
+
+```{r ns-eleccion-k}
+```
+
+```{r fig-18, fig.cap = "Figura 18. Elección del número de grupos."}
+```
+
+El codo no muestra un punto de corte claro (la suma de cuadrados baja
+de forma gradual), así que se elige el **k que maximiza la silueta: k =
+`r K`** (silueta media `r number(max(eleccion_k$silueta), 0.001)`). Las
+diferencias con k = 10 o 14 son pequeñas, y una silueta de ese orden
+indica una estructura **moderada**: los grupos existen, pero algunas
+aperturas quedan entre dos grupos. Es lo esperable en ajedrez, donde
+muchas aperturas comparten jugadas y se transforman unas en otras
+(transposiciones).
+
+## Grupos obtenidos
+
+```{r ns-kmeans}
+```
+
+Cada grupo se nombra con su apertura más jugada. La primera jugada y la
+letra ECO de la tabla (las más frecuentes de cada familia del grupo)
+**no se han usado para agrupar**:
+
+```{r ns-resumen}
+resumen_grupos |>
+  transmute(Grupo = grupo, Familias = familias, Partidas = comma(partidas),
+            `1.ª jugada` = primera, ECO = eco,
+            `Puntuación blancas` = percent(puntos_blancas, 0.1),
+            `Elo medio` = round(elo_medio), Aperturas = aperturas)
+```
+
+La huella media de cada grupo muestra qué lo define en el tablero:
+
+```{r fig-19, fig.cap = "Figura 19. Huella media de cada grupo."}
+```
+
+### Interpretación de los grupos
+
+Cada grupo corresponde a una **estructura de peones y un plan de
+desarrollo** reconocible:
+
+| Grupo (apertura más jugada) | Qué lo define en el tablero | Aperturas principales |
+|-----------------------|-----------------------------|-----------------------|
+| **Siciliana** | Las negras juegan **c5**, contra e4 *o* contra d4 | Siciliana, Benoni, Benoni antigua |
+| **Francesa** | Las negras atacan e4 con **d5** (apoyado en e6 o c6) | Francesa, Caro-Kann, Escandinava, Alekhine, Nimzowitsch |
+| **Moderna** | Fianchetto del alfil de rey negro: **g6, g7, d6** | Moderna, Pirc, India de Rey, India Antigua |
+| **Owen** | Fianchetto de dama negro: **b6 y Ab7** | Owen, Defensa Inglesa, San Jorge |
+| **Peón rey** | Partidas abiertas **1.e4 e5** con Cf3, Ac4, Cc6 | Italiana, Española, Cuatro Caballos, Petrov, Philidor, Vienesa… |
+| **Gambito de Rey** | Blancas **e4 y f4** contra e5 | Gambito de Rey aceptado y rehusado |
+| **Escocesa** | Intercambio temprano en el centro: **d4 y exd4** | Escocesa, Apertura del Centro, Gambito Englund |
+| **Gambito de Dama** | **d4 + c4** contra d5 | Gambito de Dama aceptado y rehusado, Eslava, Semieslava, Nimzoindia |
+| **Peón dama** | Blancas **d4 sin c4** (con e3, Cf3 o f4) | Juego de peón dama, India, Holandesa, Trompowsky, Bird… |
+| **Inglesa** | Aperturas de flanco: **Cf3, g3, c4** sin peones en el centro | Inglesa, Zukertort, Húngara, Ataque Indio de Rey, Grob… |
+| **Van't Kruijs** | Aperturas irregulares con **e3, b3 o b4** | Van't Kruijs, Nimzo-Larsen, Polaca |
+
+Respecto a la pregunta planteada:
+
+1. **Los grupos no siguen la clasificación ECO.** Varios mezclan letras
+   distintas: el de la Siciliana une la Siciliana (B) con la Benoni (A),
+   y el de la Moderna une la Pirc y la Moderna (B) con la India de Rey
+   (E). Al revés, las aperturas con letra A aparecen en
+   `r sum(str_detect(resumen_grupos$eco, "A"))` de los `r K` grupos. El ECO ordena las aperturas por tradición; la huella las
+   agrupa por la **estructura** que crean.
+2. **Tampoco siguen la primera jugada.** Los grupos de la Siciliana, la
+   Moderna o la Owen incluyen partidas que empiezan con 1.e4 y con
+   1.d4: lo que los define es el plan de las negras (c5, g6–d6 o b6),
+   que es el mismo contra cualquier primera jugada.
+
+Los grupos también difieren en el Elo medio de quienes los juegan: el
+de las partidas abiertas 1.e4 e5 tiene el más bajo (es lo primero que
+se aprende) y el de la Siciliana el más alto. Esto es coherente con la
+parte supervisada: la elección de apertura está ligada al nivel, y por
+eso, una vez conocido el Elo, la apertura apenas añade información
+sobre el resultado.
+
+### Mapa de las aperturas
+
+Para visualizar los grupos hay que reducir las `r ncol(X)` dimensiones
+a dos. Se usan las dos primeras **componentes principales** (PCA), que
+son las combinaciones de casillas que más diferencian a las aperturas.
+La PCA se usa **solo para dibujar**: k-means agrupa con todas las
+casillas.
+
+```{r fig-20, fig.cap = "Figura 20. Mapa de las familias de aperturas en las dos primeras componentes principales."}
+```
+
+El eje horizontal (PC1, `r percent(var_pc[1], 1)` de la varianza)
+separa las partidas abiertas 1.e4 e5 (derecha) de las aperturas de peón
+dama y las defensas con e6/d5 (izquierda). El vertical (PC2,
+`r percent(var_pc[2], 1)`) separa los fianchettos de las negras (abajo:
+Moderna, Pirc, India de Rey, Owen) del resto. Los grupos de k-means
+ocupan zonas bien diferenciadas del mapa, aunque con solapamientos,
+porque dos dimensiones solo recogen una parte de la información.
+
+## Validación: clustering jerárquico
+
+Para comprobar que los grupos no son un artefacto de k-means se repite
+la agrupación con otro método sobre las mismas distancias: un
+**clustering jerárquico aglomerativo con el criterio de Ward**. Empieza
+con cada apertura en su propio grupo y en cada paso une los dos grupos
+cuya fusión aumenta menos la varianza dentro de los grupos, hasta
+formar uno solo. El resultado es un **dendrograma**, que se corta en
+`r K` grupos.
+
+```{r ns-jerarquico}
+```
+
+El **`r percent(pct_acuerdo, 0.1)` de las aperturas** cae en el mismo
+grupo con ambos métodos (en el grupo jerárquico mayoritario de su grupo
+de k-means): los dos encuentran prácticamente la misma estructura.
+
+```{r fig-21, fig.cap = "Figura 21. Dendrograma del clustering jerárquico (Ward). Los rectángulos marcan el corte en k grupos."}
+```
+
+El dendrograma muestra además cómo se relacionan los grupos: la primera
+gran división separa las partidas abiertas 1.e4 e5 (peón rey, Gambito
+de Rey, Escocesa) del resto; después se separan los fianchettos de las
+negras (Moderna y Owen), y por último las estructuras con d5 (Francesa,
+Caro-Kann, Gambito de Dama) de las aperturas de peón dama, de flanco y
+la Siciliana.
+
+## Conclusiones del análisis no supervisado
+
+- **Respuesta a la pregunta:** solo con las casillas ocupadas en las 5
+  primeras jugadas, sin conocer el nombre de la apertura, k-means
+  encuentra **`r K` grupos** con un significado ajedrecístico claro, y
+  un clustering jerárquico independiente coincide en el
+  `r percent(pct_acuerdo, 1)` de las aperturas.
+- Los grupos **no reproducen la clasificación ECO ni la primera
+  jugada**: agrupan las aperturas por la estructura de peones y el plan
+  de desarrollo, que es como las piensan los jugadores (la Benoni "es
+  una Siciliana contra 1.d4").
+- La estructura es moderada (silueta ≈
+  `r number(max(eleccion_k$silueta), 0.01)`): hay aperturas en la
+  frontera entre grupos, coherente con las transposiciones.
+
+# Conclusiones generales
+
+**Aprendizaje supervisado.** Tanto antes de jugar (tarea 1) como tras
+la apertura (tarea 2) se puede predecir si ganan las blancas con un
+AUC ≈ 0,65 y una accuracy ≈ 60 %, pero toda la capacidad predictiva
+procede de la diferencia de Elo: los mejores modelos igualan a la
+fórmula Elo y ni el contexto de la partida ni la apertura la mejoran de
+forma significativa. Algunas aperturas tienen un efecto real pero
+pequeño. En el ajedrez online amateur la partida no se decide ni en el
+contexto ni en la apertura.
+
+**Aprendizaje no supervisado.** Las casillas que ocupa cada bando en
+sus 5 primeras jugadas bastan para agrupar las `r nrow(X)` familias de
+aperturas más jugadas en `r K` grupos con un significado ajedrecístico
+claro (c5, d5 contra e4, fianchetto de rey, Gambito de Dama, partidas
+abiertas…), confirmados por dos métodos distintos (k-means y
+jerárquico, `r percent(pct_acuerdo, 1)` de acuerdo). Estos grupos no
+coinciden con la clasificación ECO ni con la primera jugada: reflejan
+la **estructura** de la apertura.
+
+**Relación entre ambas partes.** Los grupos de aperturas difieren en el
+nivel de los jugadores que las eligen y en el rendimiento de las
+blancas. Eso explica por qué la apertura parecía relevante en el
+análisis exploratorio pero no aporta nada al modelo una vez se conoce
+el Elo: buena parte de la diferencia entre aperturas es en realidad una
+diferencia entre los jugadores que las juegan.
+
+**Posibles mejoras:**
+
+- Usar el grupo de apertura obtenido por clustering en lugar de la
+  familia de apertura en el modelo supervisado.
+- Evaluar la posición con un motor de ajedrez tras el ply 10 (solo un
+  ≈ 9 % de las partidas trae la evaluación de Lichess) para medir la
+  ventaja real obtenida en la apertura.
+- Modelar las tres clases (victoria blanca, tablas, victoria negra) o
+  estudiar la pregunta en niveles altos de Elo, donde la preparación de
+  aperturas pesa más.

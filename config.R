@@ -2,10 +2,14 @@
 #install.packages("tidyverse")
 #install.packages("scales")
 #install.packages("patchwork")
+#install.packages(c("caret", "rpart", "rattle", "randomForest", "ROCR", "cluster"))
+#install.packages("glmnet")
 
 library(tidyverse)
 library(scales)
 library(patchwork)
+library(caret)      # aprendizaje supervisado: partición, validación cruzada, ajuste y evaluación
+library(glmnet)
 
 source("funciones_ajedrez.R")
 
@@ -16,7 +20,15 @@ RUTA_RAW       <- "lichess_50k.csv"
 RUTA_CLEAN_RDS <- "data/processed/lichess_clean.rds"
 RUTA_CLEAN_CSV <- "data/processed/lichess_clean.csv"
 DIR_TABLAS     <- "output/tablas"
-DIR_FIGURAS   <- "figures"
+DIR_FIGURAS    <- "figures"
+DIR_MODELOS    <- "output/modelos"
+
+# --- Modelado ------------------------------------------------------------------
+SEMILLA <- 2026
+# Los modelos entrenados se guardan en output/modelos/. Con REENTRENAR = FALSE se
+# reutilizan si ya existen; el informe lo controla con el parámetro `reentrenar`
+REENTRENAR <- isTRUE(get0("params", ifnotfound = list())$reentrenar)
+dir.create(DIR_MODELOS, recursive = TRUE, showWarnings = FALSE)
 
 # --- Niveles y colores -------------------------------------------------------
 # Modalidades ordenadas de más rápida a más lenta
@@ -27,6 +39,10 @@ NIVELES_GANADOR   <- c("Blancas", "Tablas", "Negras")
 COL_GANADOR <- c(Blancas = "#E8E3D5", Tablas = "#9AA5B1", Negras = "#2F3640")
 COL_MODALIDAD <- c(UltraBullet = "#7B2D8E", Bullet = "#C0392B", Blitz = "#E67E22",
                    Rapid = "#27AE60", Classical = "#2E86C1", Correspondence = "#566573")
+
+COL_MODELOS <- c("Fórmula Elo" = "grey45", "Regresión logística" = "#2E86C1",
+                 "Árbol (Gini)" = "#E67E22", "Árbol (ganancia de información)" = "#D4AC0D",
+                 "k-NN" = "#8E44AD", "Random forest" = "#C0392B")
 
 # --- Tema ggplot2 ------------------------------------------------------------
 theme_set(

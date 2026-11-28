@@ -204,27 +204,7 @@ p_primera <- lichess |>
 guardar_fig(p_primera, "08_primera_jugada", width = 10, height = 6)
 
 ## ---- eda-tablero ----
-# Fondo de tablero: una capa por color de casilla (a1 es oscura). Con `fill`
-# constante por capa el fondo se replica bien en cada faceta
-tablero <- expand_grid(columna = factor(letters[1:8]), fila = factor(1:8)) |>
-  mutate(oscura = (as.integer(columna) + as.integer(fila)) %% 2 == 0)
-
-capa_tablero <- function() {
-  list(
-    geom_tile(data = filter(tablero, !oscura), aes(x = columna, y = fila),
-              fill = "#F0D9B5", inherit.aes = FALSE),
-    geom_tile(data = filter(tablero, oscura), aes(x = columna, y = fila),
-              fill = "#B58863", inherit.aes = FALSE),
-    coord_fixed(),
-    scale_x_discrete(drop = FALSE, expand = c(0, 0)),
-    scale_y_discrete(drop = FALSE, expand = c(0, 0)),
-    theme(panel.grid = element_blank(), axis.title = element_blank(),
-          axis.text = element_text(face = "bold", colour = "grey30"),
-          panel.border = element_rect(colour = "grey30", fill = NA, linewidth = 0.6),
-          legend.position = "right", legend.key.height = unit(1.2, "cm"))
-  )
-}
-
+# El fondo de tablero (capa_tablero) está en funciones_ajedrez.R
 # Casillas a las que llega cada bando en sus 5 primeras jugadas (10 plies),
 # una vez por partida
 apertura_largo <- jugadas_largo(lichess, n_plies = 10) |>

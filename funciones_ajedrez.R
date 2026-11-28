@@ -71,3 +71,36 @@ casilla_a_xy <- function(df) {
          columna = factor(str_sub(casilla, 1, 1), levels = letters[1:8]),
          fila    = factor(str_sub(casilla, 2, 2), levels = 1:8))
 }
+# Indicadores 0/1 de las casillas a las que llega cada bando en los primeros
+# `n_plies` (columnas b_e4, n_c5...): la "huella" de la apertura de cada partida.
+# Se usa en el análisis no supervisado
+huella_casillas <- function(df, n_plies = 10) {
+  jugadas_largo(df, n_plies) |>
+    filter(!is.na(casilla)) |>
+    distinct(id, color, casilla) |>
+    mutate(var = paste0(if_else(color == "Blancas", "b_", "n_"), casilla), valor = 1L) |>
+    select(id, var, valor) |>
+    pivot_wider(names_from = var, values_from = valor, values_fill = 0L)
+}
+
+# --- Tablero para ggplot -------------------------------------------------------
+# Fondo de tablero: una capa por color de casilla (a1 es oscura). Con `fill`
+# constante por capa el fondo se replica bien en cada faceta
+tablero <- expand_grid(columna = factor(letters[1:8]), fila = factor(1:8)) |>
+  mutate(oscura = (as.integer(columna) + as.integer(fila)) %% 2 == 0)
+
+capa_tablero <- function() {
+  list(
+    geom_tile(data = filter(tablero, !oscura), aes(x = columna, y = fila),
+              fill = "#F0D9B5", inherit.aes = FALSE),
+    geom_tile(data = filter(tablero, oscura), aes(x = columna, y = fila),
+              fill = "#B58863", inherit.aes = FALSE),
+    coord_fixed(),
+    scale_x_discrete(drop = FALSE, expand = c(0, 0)),
+    scale_y_discrete(drop = FALSE, expand = c(0, 0)),
+    theme(panel.grid = element_blank(), axis.title = element_blank(),
+          axis.text = element_text(face = "bold", colour = "grey30"),
+          panel.border = element_rect(colour = "grey30", fill = NA, linewidth = 0.6),
+          legend.position = "right", legend.key.height = unit(1.2, "cm"))
+  )
+}
