@@ -1,0 +1,546 @@
+---
+title: "Seguimiento 2 - Equipo 7"
+author: "Aarón Jesús Acuña Bellido, Javier Arellano López, Raúl Calero Capote"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: yes
+    toc_float: yes
+    number_sections: yes
+    theme: flatly
+    code_folding: hide
+    df_print: kable
+  pdf_document:
+    toc: yes
+params:
+  regenerar: yes
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", out.width = "100%")
+
+# Librerías, rutas, colores y funciones de ajedrez
+source("config.R")
+
+# Bloques de código de los scripts ("## ---- nombre ----"): cada bloque de
+# este informe con el mismo nombre ejecuta y muestra ese código
+knitr::read_chunk("preprocesamiento.R")
+knitr::read_chunk("analisis.R")
+```
+
+```{r pipeline, include = FALSE}
+# Se ejecutan en el entorno del informe para que sus objetos
+# (raw_data, lichess, resumen_modalidad...) estén disponibles en los bloques
+source("preprocesamiento.R")
+source("analisis.R")
+tabla <- \(nombre) read_csv(file.path(DIR_TABLAS, paste0(nombre, ".csv")), show_col_types = FALSE)
+```
+
+```{css, echo = FALSE}
+/* Recuadro común para la interpretación de cada gráfica */
+.interpretacion {
+  background-color: #EAF2F8;
+  border-left: 5px solid #2E86C1;
+  border-radius: 4px;
+  padding: 10px 16px;
+  margin: 12px 0 28px 0;
+}
+.interpretacion p:last-child { margin-bottom: 0; }
+```
+
+# Introducción
+
+Este informe analiza **partidas de ajedrez jugadas por Internet** para
+descubrir patrones: quién suele ganar, cómo terminan las partidas, qué
+influye el nivel de los jugadores o cómo se empiezan las partidas.
+
+## El ajedrez en pocas palabras
+
+El ajedrez es un juego de mesa para **dos jugadores**. Uno lleva las
+piezas de color claro, llamadas **blancas**, y el otro las de color
+oscuro, llamadas **negras**. Siempre empiezan moviendo las blancas y
+después se alternan los turnos: un movimiento de blancas, uno de negras,
+y así sucesivamente.
+
+Se juega sobre un **tablero** de 8 × 8 = 64 cuadrados llamados
+**casillas**. Para poder nombrar cada casilla, las columnas se nombran
+con letras de la **a** a la **h** (de izquierda a derecha, vistas desde
+el lado de las blancas) y las filas con números del **1** al **8** (las
+blancas empiezan en las filas 1 y 2, y las negras en las filas 7 y 8).
+Así, `e4` es la casilla de la columna *e* y la fila *4*, igual que en el
+juego de "hundir la flota".
+
+Cada jugador empieza con 16 piezas: 1 **rey**, 1 **dama** (o reina), 2
+**torres**, 2 **alfiles**, 2 **caballos** y 8 **peones**. Cada tipo de
+pieza se mueve de una forma distinta. El objetivo del juego es atacar al
+rey contrario de forma que no pueda escapar: eso se llama **jaque
+mate** y gana la partida quien lo consigue.
+
+Una partida puede terminar de varias formas:
+
+-   **Gana un jugador** porque da **jaque mate**, porque el rival se rinde
+    (**abandono**) o porque al rival se le acaba el tiempo del reloj
+    (**pérdida por tiempo**).
+-   **Empate**, que en ajedrez se llama **tablas**: ninguno de los dos
+    gana, por ejemplo porque lo acuerdan o porque ya no es posible dar
+    jaque mate.
+
+En las partidas online cada jugador tiene un **reloj** con un
+tiempo limitado para toda la partida. Según cuánto tiempo haya, las
+partidas se clasifican en distintas **modalidades** (de las más rápidas,
+de menos de un minuto, a las más lentas, de más de media hora).
+
+## Glosario de términos
+
+La siguiente tabla recoge todos los términos de ajedrez y de análisis de
+datos que aparecen en el informe. Se puede volver a ella en cualquier
+momento.
+
+| Término | Significado |
+|----------------------|--------------------------------------------------|
+| **Lichess** | Página web gratuita para jugar al ajedrez por Internet. Publica todas sus partidas en una base de datos abierta, de donde salen nuestros datos. |
+| **Partida puntuada** | Partida que cuenta para el *rating* (Elo) de los jugadores. |
+| **Blancas / Negras** | Los dos bandos de una partida. Las blancas mueven siempre primero. |
+| **Casilla** | Cada uno de los 64 cuadrados del tablero. Se nombra con una letra (columna, de *a* a *h*) y un número (fila, de *1* a *8*), por ejemplo `e4`. |
+| **Piezas** | Las fichas de cada jugador: rey, dama, torre, alfil, caballo y peón. Cada una se mueve de una forma diferente. |
+| **Jugada** | Un movimiento de las blancas seguido de la respuesta de las negras. "La jugada 1" son los primeros movimientos de ambos bandos. |
+| **Ply (media jugada)** | Un único movimiento de un solo jugador. Una jugada completa son 2 *plies* (uno de blancas y otro de negras). Sirve para medir cuánto dura una partida. |
+| **Captura** | Cuando una pieza ocupa la casilla de una pieza contraria, que se retira del tablero. |
+| **Jaque** | Ataque directo al rey contrario. El rival está obligado a defenderse. |
+| **Jaque mate** | Jaque del que el rey no puede escapar de ninguna manera. Termina la partida y gana quien lo da. |
+| **Abandono** | Cuando un jugador se rinde porque considera que su posición está perdida. Gana el rival. |
+| **Pérdida por tiempo** | Cuando a un jugador se le acaba el tiempo del reloj. Gana el rival. |
+| **Tablas** | Empate. Ningún jugador gana; cada uno recibe medio punto. |
+| **Puntuación** | Forma de contar el resultado: victoria = 1 punto, tablas = 0,5 puntos y derrota = 0 puntos. |
+| **Enroque** | Movimiento especial en el que el rey y una torre se mueven a la vez para proteger al rey. Se escribe `O-O` (enroque corto) u `O-O-O` (enroque largo). |
+| **Apertura** | Los primeros movimientos de una partida. Las secuencias más habituales tienen nombre propio (Defensa Siciliana, Defensa Francesa, Partida Italiana...). |
+| **Defensa** | Nombre que reciben las aperturas que se definen por la forma de responder de las negras (por ejemplo, la Defensa Siciliana). |
+| **Familia de apertura** | Grupo de aperturas con el mismo nombre principal. Por ejemplo, todas las variantes de la "Defensa Siciliana" forman una sola familia. |
+| **Código ECO** | Código de una letra y dos números (de `A00` a `E99`) que clasifica las aperturas en un catálogo estándar (*Encyclopaedia of Chess Openings*). La letra (A–E) indica el gran grupo al que pertenece. |
+| **Control de tiempo** | Tiempo del que dispone cada jugador. Se escribe como *base + incremento*: `180+2` significa 180 segundos (3 minutos) para toda la partida, más 2 segundos extra que se suman tras cada movimiento. |
+| **Incremento** | Segundos que se añaden al reloj de un jugador cada vez que mueve. |
+| **Modalidad (ritmo)** | Categoría de la partida según su duración estimada, que Lichess calcula como *base + 40 × incremento* segundos. |
+| **UltraBullet** | Modalidad más rápida: menos de 30 segundos de duración estimada por jugador. |
+| **Bullet** | Entre 30 segundos y 3 minutos. |
+| **Blitz** | Entre 3 y 8 minutos. |
+| **Rapid** | Entre 8 y 25 minutos. |
+| **Classical** | 25 minutos o más. |
+| **Correspondencia** | Modalidad en la que se dispone de días para cada movimiento. Se ha excluido del análisis. |
+| **Elo (rating)** | Número que mide la fuerza de un jugador: cuanto más alto, mejor juega. Sube al ganar y baja al perder. Como referencia, un principiante suele estar por debajo de 1200 y un jugador profesional por encima de 2400. |
+| **Elo medio** | Media del Elo de los dos jugadores de una partida. Indica el nivel de la partida. |
+| **Diferencia de Elo** | Elo de las blancas menos Elo de las negras. Si es positiva, las blancas son el jugador más fuerte. |
+| **Puntuación esperada** | Puntos que, según la fórmula Elo, debería obtener de media un jugador frente a un rival concreto. |
+| **Título / Titulado** | Distinciones oficiales para los mejores jugadores (Gran Maestro, Maestro Internacional...). |
+| **BOT** | Cuenta controlada por un programa de ordenador en lugar de por una persona. |
+| **Motor de ajedrez** | Programa que analiza posiciones y calcula qué bando va ganando y por cuánto. |
+| **Evaluación del motor** | Número que da el motor para indicar la ventaja: positivo si van mejor las blancas, negativo si van mejor las negras. |
+| **Torneo arena / suizo** | Dos formatos de torneo de Lichess. En los *arena* se juegan tantas partidas como se pueda durante un tiempo fijo; en los *suizos* cada jugador juega un número fijo de rondas contra rivales de puntuación similar. |
+| **Partida libre** | Partida jugada fuera de un torneo. |
+| **PGN** | Formato de texto estándar para guardar partidas de ajedrez: incluye datos de la partida y la lista de movimientos. |
+| **SAN (notación algebraica)** | Forma de escribir cada movimiento: letra de la pieza (`K` rey, `Q` dama, `R` torre, `B` alfil, `N` caballo; los peones no llevan letra) y casilla de destino. Por ejemplo, `Nf3` = caballo a f3 y `e4` = peón a e4. Una `x` indica captura, `+` jaque y `#` jaque mate. |
+| **1.e4, 1.d4...** | Primera jugada de las blancas. `1.e4` significa que en la jugada 1 las blancas mueven un peón a la casilla e4. |
+| **Mate del pastor** | Jaque mate muy rápido (en solo 4 jugadas) que suelen sufrir los principiantes. |
+| ***Data leakage* (fuga de información)** | Error de usar, para predecir algo, información que no estaría disponible en el momento de la predicción (por ejemplo, usar cómo terminó la partida para predecir quién la gana). |
+| **Mediana** | Valor que deja a la mitad de los datos por debajo y a la otra mitad por encima. |
+| **Intervalo de confianza del 95 %** | Rango de valores dentro del cual, con un 95 % de seguridad, está el valor real. Cuanto más estrecho, más fiable es la estimación. |
+| **Diagrama de caja (*boxplot*)** | Gráfico que resume una distribución: la caja contiene el 50 % central de los datos, la raya interior es la mediana y los puntos sueltos son valores atípicos. |
+| **Diagrama de violín** | Gráfico que muestra la forma de una distribución: cuanto más ancho es en un valor, más datos hay en ese valor. |
+
+# Datos
+
+## Origen de los datos
+
+Los datos proceden de la **base de datos abierta de Lichess**, que
+publica todas las partidas jugadas en la web. Usamos la versión
+disponible en HuggingFace
+(<https://huggingface.co/datasets/Lichess/standard-chess-games>), que
+contiene **miles de millones de partidas** y ocupa **alrededor de 5 TB**.
+
+**Reducción de los datos.** Trabajar con el conjunto completo no era
+viable, ya que ocuparía demasiado espacio en disco y cualquier cálculo tardaría
+muchísimo. Por eso se hizo un **recorte** y se extrajo una **muestra de
+50 000 partidas**, con partidas de noviembre de cada año entre
+2013 y 2024. Esta muestra (fichero `lichess_50k.csv`, de unos 77 MB) es
+suficientemente grande para obtener conclusiones fiables y a la vez
+manejable en un ordenador personal.
+
+Cada fila del conjunto de datos es una partida y tiene 15 variables
+(columnas): tipo de evento (partida libre o torneo), nombres de los
+jugadores, resultado, títulos de los jugadores, Elo de ambos jugadores,
+fecha y hora, código ECO y nombre de la apertura, forma en que terminó la
+partida, control de tiempo y el texto completo de los movimientos en
+formato PGN. La siguiente tabla muestra las 5 primeras partidas tal y
+como vienen en los datos originales (la columna de movimientos se ha
+recortado para que quepa en pantalla):
+
+```{r muestra-raw}
+raw_data |>
+  mutate(movetext = str_trunc(movetext, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+## Preprocesamiento
+
+Los datos originales no se pueden analizar directamente, hay que
+limpiarlos y crear nuevas variables a partir de ellos. El script
+`preprocesamiento.R` aplica las siguientes transformaciones, agrupadas
+por temas:
+
+| Grupo | Variables | Decisión |
+|------------------------|------------------------|------------------------|
+| Partida | `tipo_evento`, **`modalidad`**, `tc_base_s`, `tc_inc_s`, `fecha_hora`, `anio` | Se distingue entre partida libre, torneo arena y torneo suizo; se separa el control de tiempo en segundos de base e incremento y se recalcula la modalidad con la regla oficial de Lichess: *base + 40 × incremento* |
+| Resultado | `ganador`, `puntos_blancas`, `terminacion` | Quién ganó (blancas, tablas o negras), los puntos que obtuvieron las blancas (1 / 0,5 / 0) y cómo terminó la partida |
+| Nivel | `WhiteElo`, `BlackElo`, `elo_medio`, `elo_diff`, `elo_esperado_blancas`, `elo_tramo`, `hay_titulado` | Elo de cada jugador, nivel medio de la partida, diferencia de Elo entre ambos, puntuación esperada de las blancas según la fórmula Elo, tramo de nivel y si juega algún jugador con título |
+| Apertura | `ECO`, `eco_familia`, `apertura_familia`, `primera_jugada` | Código ECO, su gran grupo (A–E), la familia de la apertura (nombre sin variantes) y la primera jugada de las blancas |
+| Desarrollo | `jugadas_san`, `n_plies`, `jaque_mate`, `enroque_blancas`, `enroque_negras` | A partir del texto PGN se obtiene la lista limpia de movimientos (quitando comentarios, números y anotaciones), cuántos *plies* duró la partida, si acabó en jaque mate y si cada bando enrocó |
+| Reloj y motor | `reloj_final_blancas_pct`, `reloj_final_negras_pct`, `eval_ply20` | Tiempo que le quedaba a cada jugador al final, en % de su tiempo inicial (solo disponible desde 2017), y la evaluación del motor de ajedrez tras el *ply* 20 (si hay un jaque mate a la vista se codifica como ±10) |
+
+Se conservan solo las variables útiles para el análisis. Se descartan
+las columnas originales que ya se han transformado (`Result`,
+`TimeControl`, `Opening`, `movetext`, nombres de jugadores…) y las que
+se pueden calcular a partir de otras (por ejemplo, el número de jugadas
+completas es simplemente `n_plies` dividido entre 2). Las funciones que
+leen el texto de los movimientos están en `funciones_ajedrez.R`.
+
+Hay que tener cuidado con algunas variables: las de reloj,
+`eval_ply20`, `n_plies` y `terminacion` describen lo que pasó **durante
+o al final** de la partida. Por tanto, no deben usarse para predecir el
+resultado antes de jugarla, porque sería hacer trampa: estaríamos usando
+información del futuro (*data leakage*).
+
+La siguiente tabla muestra las 5 primeras partidas ya limpias:
+
+```{r muestra-limpio}
+lichess |>
+  mutate(jugadas_san = str_trunc(jugadas_san, 60)) |>
+  slice_head(n = 5) |>
+  knitr::kable()
+```
+
+**¿Por qué recalcular la modalidad?** La etiqueta de modalidad que trae
+cada partida ha cambiado con los años: antes de 2017 Lichess no tenía la
+categoría *Rapid* y llamaba *Classical* o *Standard* a esas partidas. Si
+usáramos la etiqueta original, partidas con el mismo tiempo de reloj
+aparecerían en categorías distintas según el año. Calcularla nosotros a
+partir del control de tiempo da una clasificación coherente en todo el
+periodo. La tabla siguiente compara la etiqueta original (filas) con la
+modalidad recalculada (columnas): por ejemplo, 4 337 partidas que venían
+etiquetadas como *Classical* son en realidad *Rapid*.
+
+```{r modalidad-cruce}
+tabla("cruce_modalidad_evento") |>
+  pivot_wider(names_from = modalidad, values_from = n, values_fill = 0) |>
+  rename(`Etiqueta del evento` = modalidad_evento)
+```
+
+**Filtrado.** Se eliminan las partidas que no tienen un resultado
+deportivo real o que no representan cómo juegan las personas:
+
+-   **Abandonadas e infracciones:** partidas que terminaron porque un
+    jugador se desconectó o incumplió las normas de la web, no porque
+    se jugaran hasta el final.
+-   **Partidas con BOT:** las juega un programa de ordenador, no una
+    persona.
+-   **Correspondencia:** se dispone de días para cada movimiento, lo que
+    la hace muy distinta al resto, y además solo aporta unas 120
+    partidas.
+-   **Menos de 4 *plies*:** partidas en las que alguien se desconectó en
+    el primer o segundo movimiento.
+
+El umbral de 4 *plies* es una decisión arbitraria, así que se comprobó
+si cambiarlo alteraba los resultados (**análisis de sensibilidad**). La
+tabla siguiente muestra que, con distintos umbrales, los porcentajes de
+victorias, tablas y formas de terminar prácticamente no cambian. Se elige
+un umbral bajo porque entre 4 y 9 *plies* también hay partidas que
+terminan de forma legítima, como el **mate del pastor**, en el que las
+blancas dan jaque mate en solo 4 jugadas (`1.e4 e5 2.Bc4 … 4.Qxf7#`).
+
+```{r sensibilidad}
+tabla("sensibilidad_umbral_plies") |>
+  mutate(across(starts_with("pct"), \(x) percent(x, 0.01))) |>
+  knitr::kable(col.names = c("Plies mínimos", "Partidas", "% blancas",
+                             "% tablas", "% por tiempo", "% jaque mate"))
+```
+
+El conjunto final tiene **`r comma(nrow(lichess))` partidas y
+`r ncol(lichess)` variables** y se guarda en
+`data/processed/lichess_clean.rds` (con las jugadas en `jugadas_san`) y
+`lichess_clean.csv` (sin ellas).
+
+## Análisis exploratorio
+
+El análisis exploratorio consiste en resumir y representar los datos
+con tablas y gráficas para entenderlos antes de construir ningún
+modelo. Todas las figuras de esta sección se calculan sobre las
+`r comma(nrow(lichess))` partidas del conjunto limpio. El código de cada
+figura está en `analisis.R` y se puede desplegar con el botón *Show*
+justo encima de ella. Debajo de cada gráfica se incluye un recuadro
+azul con su **interpretación**.
+
+### Visión general
+
+La tabla siguiente resume cada modalidad: cuántas partidas hay, el nivel
+medio (Elo) de los jugadores, el porcentaje de partidas que ganan las
+blancas, que acaban en tablas y que ganan las negras, cuánto dura una
+partida típica (mediana de *plies*) y qué porcentaje termina por tiempo
+o por jaque mate.
+
+```{r tabla-resumen}
+resumen_modalidad |>
+  transmute(Modalidad = modalidad, Partidas = comma(partidas),
+            `Elo medio` = round(elo_medio),
+            `% blancas` = percent(pct_blancas, 0.1), `% tablas` = percent(pct_tablas, 0.1),
+            `% negras` = percent(pct_negras, 0.1),
+            `Plies (mediana)` = plies_mediana,
+            `% por tiempo` = percent(pct_por_tiempo, 0.1),
+            `% jaque mate` = percent(pct_jaque_mate, 0.1))
+```
+
+La figura siguiente tiene dos partes. A la izquierda, el número de
+partidas de cada modalidad, ordenadas de la más rápida (UltraBullet) a la
+más lenta (Classical). A la derecha, para cada modalidad, el porcentaje
+de partidas que ganan las blancas (barra clara), que terminan en tablas
+(barra gris) y que ganan las negras (barra oscura).
+
+```{r fig-01, fig.cap = "Partidas y resultado por modalidad."}
+```
+
+::: interpretacion
+**Interpretación.** En Internet se juega sobre todo rápido: Blitz (47
+%) y Bullet (32 %) concentran casi 8 de cada 10 partidas, mientras que
+las partidas lentas (Classical) son menos del 2 %. En todas las
+modalidades las blancas ganan algo más que las negras (≈ 50 % frente a
+≈ 46 %): **mover primero da una pequeña ventaja**. Los empates (tablas)
+son muy poco frecuentes, por debajo del 5 %, mucho menos que en los
+torneos profesionales presenciales, donde son habituales.
+:::
+
+### Rating Elo
+
+El **Elo** es el número que mide la fuerza de cada jugador. La figura
+siguiente muestra, para cada modalidad, cómo se reparte el Elo medio de
+las partidas. Cada forma coloreada es un **diagrama de violín**: está
+dibujado en espejo respecto a su eje central y, cuanto más ancho es en
+un valor del eje horizontal, más partidas hay con ese Elo. Dentro de
+cada violín, la caja blanca resume la misma información: la raya central
+es la mediana (el nivel "típico") y la caja abarca el 50 % central de
+las partidas.
+
+```{r fig-02, fig.cap = "Distribución del Elo."}
+```
+
+::: interpretacion
+**Interpretación.** El nivel de los jugadores baja a medida que el
+ritmo es más lento: la mediana pasa de ≈ 1710 en Bullet a ≈ 1500 en
+Classical. Es decir, **los jugadores más fuertes prefieren las partidas
+rápidas** y los menos experimentados juegan más a ritmos lentos, donde
+tienen tiempo para pensar. En todas las modalidades la mayoría de
+partidas se concentra entre 1300 y 2000 de Elo, con pocos jugadores
+muy débiles o muy fuertes. La forma irregular del violín de Classical
+se debe a que tiene muchas menos partidas.
+:::
+
+**La fórmula Elo.** Además de medir la fuerza, el Elo permite **predecir
+el resultado**: la diferencia de Elo entre dos jugadores se traduce en
+una **puntuación esperada**, es decir, cuántos puntos debería sacar de
+media cada jugador contando victoria = 1, tablas = 0,5 y derrota = 0.
+Para las blancas:
+
+$$E_{\text{blancas}} = \frac{1}{1 + 10^{-(\text{Elo}_{\text{blancas}} - \text{Elo}_{\text{negras}})/400}}$$
+
+Por ejemplo, si las blancas tienen 200 puntos más de Elo, su puntuación
+esperada es 0,76. Eso no significa que ganen siempre, sino que sacan de
+media 0,76 puntos por partida (por ejemplo, 72 victorias, 8 tablas y 20
+derrotas en 100 partidas). Si los dos tienen el mismo Elo, la puntuación
+esperada es 0,5. Esta fórmula es la base del propio sistema: tras cada
+partida el Elo se corrige según la diferencia entre el resultado y lo
+esperado ($\text{nuevo Elo} = \text{Elo} + K\,(\text{resultado} - E)$,
+donde $K$ es una constante que controla cuánto cambia el Elo en cada
+partida), de modo que, si el sistema funciona bien, la fórmula acierta
+de media. En nuestros datos, la predicción para cada partida es la
+variable `elo_esperado_blancas`.
+
+En la figura siguiente las partidas se agrupan en tramos de 50 puntos
+de diferencia de Elo (eje horizontal; los valores positivos indican que
+las blancas son más fuertes) y en cada tramo se calcula la puntuación
+media que obtuvieron las blancas (eje vertical). La **línea naranja** es
+lo que pasó en la realidad (el tamaño de los puntos indica cuántas
+partidas hay en el tramo y la banda clara, el intervalo de confianza del
+95 %); la **línea gris discontinua** es lo que predice la fórmula.
+
+```{r fig-03, fig.cap = "Resultado observado frente al esperado por la fórmula Elo."}
+```
+
+::: interpretacion
+**Interpretación.** La línea real (naranja) sigue de cerca a la teórica
+(gris): **el Elo predice bastante bien quién va a ganar**, y cuanto
+mayor es la diferencia de Elo, más probable es que gane el jugador más
+fuerte. Aun así, en los extremos los favoritos rinden algo peor de lo
+que dice la fórmula: cuando las blancas son mucho más débiles (parte
+izquierda) obtienen más puntos de lo esperado, y cuando son mucho más
+fuertes (parte derecha), algo menos. Esto indica que en la práctica
+**las sorpresas son más frecuentes** de lo que predice la teoría. Por
+todo ello, la diferencia de Elo será una variable clave para predecir
+el resultado.
+:::
+
+### Tablas, finales y duración
+
+La figura siguiente muestra el porcentaje de partidas que terminan en
+**tablas** (empate) según el nivel de los jugadores (tramo de Elo
+medio), con una línea para cada modalidad. La banda de color alrededor
+de cada línea es el intervalo de confianza del 95 %. Classical no se
+incluye porque tiene muy pocas partidas en cada tramo.
+
+```{r fig-04, fig.cap = "Tasa de tablas por nivel."}
+```
+
+::: interpretacion
+**Interpretación.** **Cuanto mayor es el nivel, más empates hay**: en
+Bullet las tablas pasan de menos del 2 % entre los jugadores de menos de
+1200 de Elo a cerca del 7 % por encima de 2400. Los jugadores fuertes
+cometen menos errores graves, así que es más fácil que ninguno de los
+dos consiga imponerse. Además, Bullet (la modalidad más rápida de las
+tres) es la que menos tablas tiene: con tan poco tiempo, casi siempre
+alguien acaba perdiendo, ya sea por un error o por el reloj. Las bandas
+de los niveles más altos son muy anchas porque hay pocas partidas, por
+lo que esos valores son menos fiables.
+:::
+
+La figura siguiente muestra **cómo termina** cada partida: por jaque
+mate (rojo), por abandono de uno de los jugadores (naranja), porque a
+uno se le acaba el tiempo (azul) o en tablas (gris). A la izquierda se
+compara por modalidad y a la derecha por nivel de los jugadores.
+
+```{r fig-05, fig.cap = "Cómo termina una partida."}
+```
+
+::: interpretacion
+**Interpretación.** **El reloj decide las partidas rápidas**: en
+UltraBullet el 77 % de las partidas termina porque a alguien se le acaba
+el tiempo, frente a solo un 13 % en Classical, donde predominan los
+abandonos. En cuanto al nivel (derecha), **cuanto mejor juegan, menos
+partidas acaban en jaque mate** (del 32 % al 21 %) y más en abandono: los
+jugadores fuertes se dan cuenta antes de que su posición está perdida y
+se rinden sin esperar a recibir el jaque mate.
+:::
+
+La figura siguiente muestra cuánto duran las partidas, medido en
+***plies*** (movimientos individuales), según su resultado. Cada caja es
+un diagrama de caja: la raya central es la duración típica (mediana) y
+la caja abarca el 50 % central de las partidas. UltraBullet no se
+incluye porque casi no tiene tablas (solo 3 partidas).
+
+```{r fig-06, fig.cap = "Longitud de las partidas por resultado."}
+```
+
+::: interpretacion
+**Interpretación.** **Las partidas que acaban en tablas duran casi el
+doble** que las que gana alguien: unos 105–110 *plies* frente a unos
+55–65, en todas las modalidades. Cuando ninguno de los dos jugadores
+consigue ventaja, la partida se alarga hasta que se quedan pocas piezas
+en el tablero y ya no es posible ganar. En cambio, ganen las blancas o
+las negras, la duración es muy parecida.
+:::
+
+### Aperturas
+
+La **apertura** es la forma de empezar la partida, es decir, los
+primeros movimientos. Las secuencias más habituales se han estudiado
+durante siglos y tienen nombre propio (los nombres aparecen en inglés
+porque así vienen en los datos: por ejemplo, *Sicilian Defense* es la
+Defensa Siciliana y *French Defense*, la Defensa Francesa). La figura
+siguiente muestra cuántas partidas hay de cada una de las 15 familias
+de apertura más jugadas.
+
+```{r fig-07, fig.cap = "Aperturas más jugadas."}
+```
+
+::: interpretacion
+**Interpretación.** **La Defensa Siciliana es con diferencia la apertura
+más jugada** (más de 5 000 partidas, un 11 % del total), casi el doble
+que la segunda, la Defensa Francesa. Aunque existen cientos de
+aperturas, unas pocas concentran gran parte de las partidas. Además, no
+todas dan los mismos resultados: con las aperturas Escocesa (*Scotch
+Game*), Ruy López e Italiana (*Italian Game*), las blancas obtienen
+alrededor de 0,53–0,56 puntos por partida, por encima de la media,
+mientras que con la Apertura Van't Kruijs (que empieza con 1.e3) y las
+defensas Siciliana y Caro-Kann los resultados están igualados o
+favorecen ligeramente a las negras.
+:::
+
+La figura siguiente muestra cuál es el **primer movimiento de las
+blancas** según el nivel de los jugadores. Por ejemplo, `e4` significa
+que las blancas empiezan moviendo un peón a la casilla e4 y `Nf3` que
+mueven un caballo a la casilla f3.
+
+```{r fig-08, fig.cap = "Primera jugada según el nivel."}
+```
+
+::: interpretacion
+**Interpretación.** **1.e4 es el primer movimiento favorito en todos
+los niveles**, pero pierde peso a medida que sube el nivel: lo juega
+casi el 65 % de los jugadores de menos de 1200 de Elo y solo un 40 %
+de los de más de 2400. Los jugadores más fuertes **varían más su forma
+de empezar** y usan más a menudo 1.d4, 1.Nf3 y 1.c4, que llevan a
+partidas más lentas y estratégicas. Así, el primer movimiento ya da
+pistas sobre el nivel de quien juega.
+:::
+
+### Observaciones sobre el tablero
+
+En la notación de los movimientos (SAN), cada jugada indica la casilla
+a la que llega la pieza: `Nf3` → f3, `exd5` → d5 (un peón de la columna
+*e* captura en d5), y el enroque `O-O` → g1 (blancas) o g8 (negras).
+Esto permite saber qué casillas del tablero se usan en cada partida sin
+necesidad de reproducir la partida entera con un programa de ajedrez.
+
+```{r eda-tablero}
+```
+
+La figura siguiente dibuja un tablero para cada una de las seis
+aperturas más jugadas. Cada casilla coloreada indica en qué porcentaje
+de las partidas alguna pieza (de cualquiera de los dos bandos) llega a
+esa casilla durante las 5 primeras jugadas de cada bando: cuanto más
+oscuro, más habitual. Solo se colorean las casillas que aparecen en al
+menos el 10 % de las partidas.
+
+```{r fig-09, fig.cap = "Huella de las seis aperturas más jugadas."}
+```
+
+::: interpretacion
+**Interpretación.** **Cada apertura deja una "huella" propia en el
+tablero**, como una firma: la Defensa Siciliana se reconoce porque las
+negras llevan un peón a c5 (100 % de las partidas), la Francesa por las
+casillas e6 y d5, la Caro-Kann por c6 y d5, y la Escandinava por la
+captura en d5. Esto demuestra que, mirando solo las casillas ocupadas en
+los primeros movimientos, se puede distinguir qué apertura se está
+jugando. Esta representación podría servir para agrupar aperturas
+automáticamente, sin necesidad de conocer sus nombres.
+:::
+
+## Planteamiento del análisis supervisado
+
+El **aprendizaje supervisado** consiste en entrenar un modelo con
+ejemplos de los que ya se conoce la respuesta (por ejemplo, partidas de
+las que se sabe quién ganó) para que aprenda a predecir esa respuesta en
+casos nuevos. El análisis exploratorio muestra que la diferencia de Elo
+explica buena parte del resultado, que la apertura deja una huella
+reconocible en el tablero y que la forma de jugar cambia con el nivel.
+A partir de ello se plantean tres tareas:
+
+| Tarea | Pregunta | Variable objetivo | Tipo | Información disponible |
+|---------------|---------------|---------------|---------------|---------------|
+| 1 | ¿Quién gana, antes de jugar? | Ganan las blancas (sí / no) | Clasificación binaria | Antes de la primera jugada |
+| 2 | ¿Quién gana, tras la apertura? | Ganan las blancas (sí / no) | Clasificación binaria | Tras 10 *plies* (5 jugadas por bando) |
+| 3 | ¿Qué nivel tienen los jugadores? | Elo medio de la partida | Regresión | Partida completa (sin el Elo) |
+
+-   **Clasificación binaria:** el modelo predice una de dos categorías
+    (en este caso, si ganan las blancas o no).
+-   **Regresión:** el modelo predice un número (en este caso, el Elo
+    medio de la partida).
