@@ -7,7 +7,7 @@
 # Los marcadores "## ---- nombre ----" dividen el script en bloques que el
 # informe carga con knitr::read_chunk().
 # Los objetos llevan el sufijo _t1 para no chocar con los de la tarea 2
-# (supervisado.R), ya que el informe ejecuta ambos scripts en el mismo entorno.
+# (supervisado_t2.R), ya que el informe ejecuta ambos scripts en el mismo entorno.
 # =============================================================================
 
 source("config.R")

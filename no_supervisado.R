@@ -1,5 +1,5 @@
 # =============================================================================
-# Aprendizaje no supervisado
+# Aprendizaje no supervisado: agrupación de aperturas por su huella en el tablero
 # =============================================================================
 
 source("config.R")
@@ -43,8 +43,8 @@ eleccion_k <- map_dfr(2:15, \(k) {
 K <- eleccion_k$k[which.max(eleccion_k$silueta)]
 K
 
-## ---- fig-18 ----
-# --- 18 · Codo y silueta ----------------------------------------------------------
+## ---- fig-21 ----
+# --- 21 · Codo y silueta ----------------------------------------------------------
 grafico_k <- function(y, titulo, eje_y) {
   ggplot(eleccion_k, aes(k, {{ y }})) +
     geom_line(colour = "#566573") + geom_point(colour = "#566573", size = 2) +
@@ -56,7 +56,7 @@ grafico_k <- function(y, titulo, eje_y) {
 guardar_fig((grafico_k(intra, "Método del codo", "Suma de cuadrados intra-grupo") |
                grafico_k(silueta, "Silueta media", "Silueta media")) +
               plot_annotation(title = paste0("Elección de k: la silueta es máxima con k = ", K)),
-            "18_ns_eleccion_k", width = 12, height = 4.5)
+            "21_ns_eleccion_k", width = 12, height = 4.5)
 
 ## ---- ns-kmeans ----
 # --- k-means con k = K -----------------------------------------------------------
@@ -100,8 +100,8 @@ COL_GRUPOS <- c("#1F77B4", "#D62728", "#2CA02C", "#FF7F0E", "#9467BD", "#8C564B"
   head(K) |>
   set_names(levels(grupos_ap$grupo))
 
-## ---- fig-19 ----
-# --- 19 · Huella media de cada grupo -------------------------------------------------
+## ---- fig-22 ----
+# --- 22 · Huella media de cada grupo -------------------------------------------------
 # Proporción media (ponderada por partidas) de partidas en que cada bando llega a
 # cada casilla, para las aperturas de cada grupo
 p_huella_grupos <- huella_ap |>
@@ -125,10 +125,10 @@ p_huella_grupos <- huella_ap |>
        subtitle = "% de partidas en que cada bando llega a la casilla en sus 5 primeras jugadas (se muestran las ≥ 10 %)",
        fill = "% partidas")
 
-guardar_fig(p_huella_grupos, "19_ns_huella_grupos", width = 14, height = 2.6 * ceiling(2 * K / 6) + 1.5)
+guardar_fig(p_huella_grupos, "22_ns_huella_grupos", width = 14, height = 2.6 * ceiling(2 * K / 6) + 1.5)
 
-## ---- fig-20 ----
-# --- 20 · Mapa de las aperturas (PCA, solo para visualizar) -----------------------
+## ---- fig-23 ----
+# --- 23 · Mapa de las aperturas (PCA, solo para visualizar) -----------------------
 # Las 126 dimensiones no se pueden dibujar: se proyectan en las dos primeras
 # componentes principales, que resumen las mayores diferencias entre aperturas
 pca <- prcomp(X)
@@ -152,7 +152,7 @@ p_mapa <- ggplot(mapa, aes(PC1, PC2, colour = grupo)) +
        x = "PC1", y = "PC2", colour = "Grupo", size = "Partidas") +
   guides(colour = guide_legend(ncol = 2), size = guide_legend(ncol = 1))
 
-guardar_fig(p_mapa, "20_ns_mapa_aperturas", width = 12, height = 8)
+guardar_fig(p_mapa, "23_ns_mapa_aperturas", width = 12, height = 8)
 
 ## ---- ns-jerarquico ----
 # --- Validación con clustering jerárquico (Ward) ------------------------------------
@@ -165,9 +165,9 @@ acuerdo
 pct_acuerdo <- sum(apply(acuerdo, 1, max)) / sum(acuerdo)
 pct_acuerdo
 
-## ---- fig-21 ----
-# --- 21 · Dendrograma ------------------------------------------------------------------
-ruta_dendro <- file.path(DIR_FIGURAS, "21_ns_dendrograma.png")
+## ---- fig-24 ----
+# --- 24 · Dendrograma ------------------------------------------------------------------
+ruta_dendro <- file.path(DIR_FIGURAS, "24_ns_dendrograma.png")
 png(ruta_dendro, width = 13, height = 6.5, units = "in", res = 150, bg = "white")
 par(mar = c(1, 4, 3, 1))
 plot(hc, hang = -1, cex = 0.6, main = "Clustering jerárquico (Ward) de las familias de aperturas",

@@ -2,14 +2,13 @@
 #install.packages("tidyverse")
 #install.packages("scales")
 #install.packages("patchwork")
-#install.packages(c("caret", "rpart", "rattle", "randomForest", "ROCR", "cluster"))
-#install.packages("glmnet")
+#install.packages(c("caret", "glmnet", "rpart", "rattle", "randomForest", "ranger", "ROCR", "cluster"))
 
 library(tidyverse)
 library(scales)
 library(patchwork)
 library(caret)      # aprendizaje supervisado: partición, validación cruzada, ajuste y evaluación
-library(glmnet)
+library(glmnet)     # red elástica (tareas 1 y 3)
 
 source("funciones_ajedrez.R")
 
@@ -29,6 +28,19 @@ SEMILLA <- 2026
 # reutilizan si ya existen; el informe lo controla con el parámetro `reentrenar`
 REENTRENAR <- isTRUE(get0("params", ifnotfound = list())$reentrenar)
 dir.create(DIR_MODELOS, recursive = TRUE, showWarnings = FALSE)
+
+# caret ajusta lm, glm y rpart con una fórmula creada dentro de su propia función,
+# cuyo entorno guarda copias de los datos, y lm/glm guardan además los datos. Se
+# eliminan antes de guardar el modelo para que el .rds ocupe poco (no hacen
+# falta para predecir)
+aligerar <- function(modelo) {
+  fm <- modelo$finalModel
+  if (!is.null(fm$terms)) attr(fm$terms, ".Environment") <- baseenv()
+  if (inherits(fm$formula, "formula")) environment(fm$formula) <- baseenv()
+  if (inherits(fm, "lm")) fm[c("data", "model")] <- NULL
+  modelo$finalModel <- fm
+  modelo
+}
 
 # --- Niveles y colores -------------------------------------------------------
 # Modalidades ordenadas de más rápida a más lenta

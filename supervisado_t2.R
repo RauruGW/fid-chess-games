@@ -1,5 +1,5 @@
 # =============================================================================
-# Aprendizaje supervisado
+# Aprendizaje supervisado · Tarea 2: ¿Quién gana, tras la apertura?
 # =============================================================================
 
 source("config.R")
@@ -59,18 +59,6 @@ entrenar <- function(nombre, datos, metodo, ...) {
                   trControl = ctrl, metric = "ROC", ...)
   modelo <- aligerar(modelo)
   write_rds(modelo, ruta, compress = "gz")
-  modelo
-}
-
-# caret ajusta glm y rpart con una fórmula creada dentro de su propia función,
-# cuyo entorno guarda copias de los datos, y glm guarda además los datos. Se
-# eliminan para que el .rds ocupe poco (no hacen falta para predecir)
-aligerar <- function(modelo) {
-  fm <- modelo$finalModel
-  if (!is.null(fm$terms)) attr(fm$terms, ".Environment") <- baseenv()
-  if (inherits(fm$formula, "formula")) environment(fm$formula) <- baseenv()
-  if (inherits(fm, "lm")) fm[c("data", "model")] <- NULL
-  modelo$finalModel <- fm
   modelo
 }
 

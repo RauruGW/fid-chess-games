@@ -13,8 +13,9 @@ output:
   pdf_document:
     toc: yes
 params:
+  # TRUE: vuelve a entrenar todos los modelos (varios minutos).
+  # FALSE: reutiliza los guardados en output/modelos/ si existen
   reentrenar: false
-  regenerar: yes
 editor_options:
   markdown:
     wrap: 72
@@ -33,16 +34,18 @@ knitr::read_chunk("preprocesamiento.R")
 knitr::read_chunk("analisis.R")
 knitr::read_chunk("supervisado_t1.R")
 knitr::read_chunk("supervisado_t2.R")
+knitr::read_chunk("supervisado_t3.R")
 knitr::read_chunk("no_supervisado.R")
 ```
 
 ```{r pipeline, include = FALSE}
 # Se ejecutan en el entorno del informe para que sus objetos
-# (raw_data, lichess, resumen_modalidad...) estén disponibles en los bloques
+# (raw_data, lichess, modelos_t1, modelos, modelos_t3, grupos_ap...) estén disponibles en los bloques
 source("preprocesamiento.R")
 source("analisis.R")
 source("supervisado_t1.R")
 source("supervisado_t2.R")
+source("supervisado_t3.R")
 source("no_supervisado.R")
 # Los modelos ya están entrenados y guardados: los bloques del informe los cargan
 REENTRENAR <- FALSE
@@ -51,6 +54,9 @@ tabla <- \(nombre) read_csv(file.path(DIR_TABLAS, paste0(nombre, ".csv")), show_
 auc_cv   <- \(m) number(resumen_cv$auc_cv[resumen_cv$modelo == m], 0.001)
 auc_test <- \(m) number(metricas_test$auc[metricas_test$modelo == m], 0.001)
 met_test <- \(m, v) percent(metricas_test[[v]][metricas_test$modelo == m], 0.1)
+# Métricas de la tarea 3 (regresión del Elo) en validación cruzada y en test
+met_cv_t3   <- \(m, v = "RMSE") tabla_cv_t3[[paste0("media_", v)]][tabla_cv_t3$modelo == m]
+met_test_t3 <- \(m, v = "RMSE") resultados_test_t3[[v]][resultados_test_t3$modelo == m]
 ```
 
 ```{css, echo = FALSE}
@@ -67,9 +73,40 @@ met_test <- \(m, v) percent(metricas_test[[v]][metricas_test$modelo == m], 0.1)
 
 # Introducción
 
-Este informe analiza **partidas de ajedrez jugadas por Internet** para
-descubrir patrones: quién suele ganar, cómo terminan las partidas, qué
-influye el nivel de los jugadores o cómo se empiezan las partidas.
+Este informe estudia **50 000 partidas de ajedrez online** jugadas en
+Lichess entre 2013 y 2024 para responder a dos preguntas de fondo:
+**¿qué decide el resultado de una partida?** y **¿qué revela la forma
+de jugar sobre quien juega?** En ambas aparecen los dos protagonistas
+del trabajo: el **nivel de los jugadores**, medido por su Elo, y la
+**apertura**, es decir, la forma de empezar la partida.
+
+El trabajo se organiza en tres partes, cada una apoyada en la anterior:
+
+1.  **[Datos](#datos).** Origen de los datos, limpieza y análisis
+    exploratorio (corresponde al primer seguimiento). De aquí salen las
+    ideas que guían el resto: el Elo predice bien el resultado, el
+    juego cambia con el nivel y cada apertura deja una huella propia en
+    el tablero.
+2.  **[Aprendizaje supervisado](#supervisado).** Se entrenan modelos
+    para responder tres preguntas concretas:
+    -   [Tarea 1](#tarea1): ¿se puede predecir quién gana **antes de
+        empezar** la partida?
+    -   [Tarea 2](#tarea2): ¿mejora la predicción si además se conoce
+        **la apertura**?
+    -   [Tarea 3](#tarea3): ¿se puede adivinar **el nivel de los
+        jugadores** solo a partir de cómo se ha jugado la partida?
+3.  **[Aprendizaje no supervisado](#no-supervisado).** Se agrupan las
+    aperturas únicamente por las casillas que ocupan en el tablero, sin
+    usar sus nombres, y se comprueba si los grupos coinciden con la
+    clasificación tradicional (ECO).
+
+Las [conclusiones generales](#conclusiones) resumen las respuestas y la
+relación entre las tres partes.
+
+Para seguir el informe no hace falta saber jugar al ajedrez: los dos
+apartados siguientes explican las reglas básicas y recogen en un
+glosario todos los términos de ajedrez y de análisis de datos que se
+usan.
 
 ## El ajedrez en pocas palabras
 
@@ -162,8 +199,55 @@ momento.
 | **Intervalo de confianza del 95 %** | Rango de valores dentro del cual, con un 95 % de seguridad, está el valor real. Cuanto más estrecho, más fiable es la estimación. |
 | **Diagrama de caja (*boxplot*)** | Gráfico que resume una distribución: la caja contiene el 50 % central de los datos, la raya interior es la mediana y los puntos sueltos son valores atípicos. |
 | **Diagrama de violín** | Gráfico que muestra la forma de una distribución: cuanto más ancho es en un valor, más datos hay en ese valor. |
+| **Aprendizaje supervisado** | Entrenar un modelo con ejemplos de los que ya se conoce la respuesta (partidas de las que se sabe quién ganó) para que la prediga en casos nuevos. |
+| **Aprendizaje no supervisado** | Buscar estructura en los datos (por ejemplo, grupos de elementos parecidos) sin una respuesta conocida que predecir. |
+| **Variable objetivo / predictora** | La objetivo es la que se quiere predecir (por ejemplo, si ganan las blancas); las predictoras son las que usa el modelo para predecirla (Elo, modalidad, apertura...). |
+| **Clasificación / regresión** | Dos tipos de problema supervisado: en la clasificación se predice una categoría (aquí, "Si" / "No": clasificación binaria) y en la regresión un número (aquí, el Elo medio). |
+| **Entrenamiento / test** | Las dos partes en que se dividen los datos: con el entrenamiento se ajustan los modelos y el test se reserva para medir, al final, cómo funcionan con partidas que no han visto. |
+| **Validación cruzada** | Forma de evaluar un modelo usando solo el entrenamiento: se divide en *k* partes, se entrena con todas menos una y se evalúa en la que queda, rotando hasta usar cada parte una vez. |
+| **Hiperparámetro** | Ajuste de un modelo que no se aprende de los datos y hay que elegir (por ejemplo, el número de vecinos de k-NN). Se elige con validación cruzada. |
+| **Sobreajuste / infraajuste** | Un modelo sobreajustado memoriza el ruido del entrenamiento y falla con datos nuevos; uno infraajustado es demasiado simple para captar la relación. |
+| **Variables indicadoras (*one-hot*, *dummies*)** | Columnas 0/1 que sustituyen a una variable categórica, una por categoría, para que los modelos puedan usarla. |
+| **Accuracy** | Porcentaje de predicciones acertadas. |
+| **Sensibilidad / especificidad** | Porcentaje de partidas que ganan las blancas que el modelo detecta / porcentaje de partidas que no ganan las blancas que el modelo reconoce como tales. |
+| **Kappa** | Acierto del modelo corregido por el que se obtendría por azar: 0 = como el azar, 1 = perfecto. |
+| **Umbral de decisión** | Probabilidad a partir de la cual se predice que ganan las blancas (normalmente 0,5). |
+| **Curva ROC** | Gráfico de la sensibilidad frente a la tasa de falsos positivos para todos los umbrales de decisión posibles. |
+| **AUC** | Área bajo la curva ROC: probabilidad de que el modelo dé más probabilidad de ganar a una partida que ganan las blancas que a una que no. 0,5 = azar; 1 = perfecto. |
+| **RMSE y MAE** | Errores típicos de una regresión, en las mismas unidades que la variable (aquí, puntos de Elo). El RMSE (raíz del error cuadrático medio) penaliza más los errores grandes; el MAE es el error medio en valor absoluto. Cuanto más bajos, mejor. |
+| **R²** | Proporción de la variabilidad de la variable objetivo que explica un modelo de regresión, entre 0 (nada) y 1 (todo). |
+| ***Odds ratio*** | Cociente entre las probabilidades a favor (*odds*) de un suceso en dos situaciones: 1 = sin efecto; mayor que 1 = lo hace más probable. |
+| ***Bootstrap*** | Remuestrear los datos con reemplazamiento muchas veces para estimar la incertidumbre de un resultado, por ejemplo con un intervalo de confianza. |
+| **k-means** | Algoritmo que reparte los elementos en *k* grupos de forma que cada uno quede lo más cerca posible del centro de su grupo. |
+| **Silueta** | Medida, de −1 a 1, de lo bien agrupado que está cada elemento: cerca de 1, bien agrupado; cerca de 0, en la frontera entre dos grupos. |
+| **Clustering jerárquico / dendrograma** | Agrupación que une paso a paso los elementos más parecidos; el dendrograma es el árbol que muestra el orden de esas uniones. |
+| **PCA (componentes principales)** | Técnica que resume muchas variables en unas pocas combinaciones que conservan la mayor parte de la variación. Aquí se usa solo para dibujar las aperturas en dos dimensiones. |
 
-# Datos
+## Organización del código
+
+El informe no contiene el código de análisis: lo ejecuta desde los
+scripts y muestra cada bloque plegado justo antes de su resultado (se
+despliega con el botón *Show*).
+
+| Fichero | Contenido |
+|---------------------------|-------------------------------------------|
+| `config.R` | Librerías (incluidas caret, glmnet, ROCR y rattle), rutas, semilla, colores, tema de los gráficos y funciones auxiliares |
+| `funciones_ajedrez.R` | Funciones de parseo del PGN, `huella_casillas()` y el fondo de tablero para los gráficos |
+| `preprocesamiento.R` | Limpieza y transformación de los datos en bruto |
+| `analisis.R` | Análisis exploratorio y figuras 1–9 |
+| `supervisado_t1.R` | Aprendizaje supervisado, tarea 1 (¿quién gana, antes de jugar?) y figuras 10–11 |
+| `supervisado_t2.R` | Aprendizaje supervisado, tarea 2 (¿quién gana, tras la apertura?) y figuras 12–17 |
+| `supervisado_t3.R` | Aprendizaje supervisado, tarea 3 (¿qué nivel tienen los jugadores?) y figuras 18–20 |
+| `no_supervisado.R` | Aprendizaje no supervisado (agrupación de aperturas) y figuras 21–24 |
+
+Los modelos entrenados se guardan en `output/modelos/` y las tablas de
+resultados en `output/tablas/`. Entrenar todos los modelos lleva varios
+minutos, por lo que el informe reutiliza los modelos guardados si
+existen; para reentrenarlos basta con compilarlo con el parámetro
+`reentrenar: true`. Todo usa la semilla `r SEMILLA`, así que los
+resultados son reproducibles.
+
+# Datos {#datos}
 
 ## Origen de los datos
 
@@ -320,7 +404,7 @@ más lenta (Classical). A la derecha, para cada modalidad, el porcentaje
 de partidas que ganan las blancas (barra clara), que terminan en tablas
 (barra gris) y que ganan las negras (barra oscura).
 
-```{r fig-01, fig.cap = "Partidas y resultado por modalidad."}
+```{r fig-01, fig.cap = "Figura 1. Partidas y resultado por modalidad."}
 ```
 
 ::: interpretacion
@@ -344,7 +428,7 @@ cada violín, la caja blanca resume la misma información: la raya central
 es la mediana (el nivel "típico") y la caja abarca el 50 % central de
 las partidas.
 
-```{r fig-02, fig.cap = "Distribución del Elo."}
+```{r fig-02, fig.cap = "Figura 2. Distribución del Elo."}
 ```
 
 ::: interpretacion
@@ -386,7 +470,7 @@ lo que pasó en la realidad (el tamaño de los puntos indica cuántas
 partidas hay en el tramo y la banda clara, el intervalo de confianza del
 95 %); la **línea gris discontinua** es lo que predice la fórmula.
 
-```{r fig-03, fig.cap = "Resultado observado frente al esperado por la fórmula Elo."}
+```{r fig-03, fig.cap = "Figura 3. Resultado observado frente al esperado por la fórmula Elo."}
 ```
 
 ::: interpretacion
@@ -410,7 +494,7 @@ medio), con una línea para cada modalidad. La banda de color alrededor
 de cada línea es el intervalo de confianza del 95 %. Classical no se
 incluye porque tiene muy pocas partidas en cada tramo.
 
-```{r fig-04, fig.cap = "Tasa de tablas por nivel."}
+```{r fig-04, fig.cap = "Figura 4. Tasa de tablas por nivel."}
 ```
 
 ::: interpretacion
@@ -430,7 +514,7 @@ mate (rojo), por abandono de uno de los jugadores (naranja), porque a
 uno se le acaba el tiempo (azul) o en tablas (gris). A la izquierda se
 compara por modalidad y a la derecha por nivel de los jugadores.
 
-```{r fig-05, fig.cap = "Cómo termina una partida."}
+```{r fig-05, fig.cap = "Figura 5. Cómo termina una partida."}
 ```
 
 ::: interpretacion
@@ -449,7 +533,7 @@ un diagrama de caja: la raya central es la duración típica (mediana) y
 la caja abarca el 50 % central de las partidas. UltraBullet no se
 incluye porque casi no tiene tablas (solo 3 partidas).
 
-```{r fig-06, fig.cap = "Longitud de las partidas por resultado."}
+```{r fig-06, fig.cap = "Figura 6. Longitud de las partidas por resultado."}
 ```
 
 ::: interpretacion
@@ -471,7 +555,7 @@ Defensa Siciliana y *French Defense*, la Defensa Francesa). La figura
 siguiente muestra cuántas partidas hay de cada una de las 15 familias
 de apertura más jugadas.
 
-```{r fig-07, fig.cap = "Aperturas más jugadas."}
+```{r fig-07, fig.cap = "Figura 7. Aperturas más jugadas."}
 ```
 
 ::: interpretacion
@@ -492,7 +576,7 @@ blancas** según el nivel de los jugadores. Por ejemplo, `e4` significa
 que las blancas empiezan moviendo un peón a la casilla e4 y `Nf3` que
 mueven un caballo a la casilla f3.
 
-```{r fig-08, fig.cap = "Primera jugada según el nivel."}
+```{r fig-08, fig.cap = "Figura 8. Primera jugada según el nivel."}
 ```
 
 ::: interpretacion
@@ -523,7 +607,7 @@ esa casilla durante las 5 primeras jugadas de cada bando: cuanto más
 oscuro, más habitual. Solo se colorean las casillas que aparecen en al
 menos el 10 % de las partidas.
 
-```{r fig-09, fig.cap = "Huella de las seis aperturas más jugadas."}
+```{r fig-09, fig.cap = "Figura 9. Huella de las seis aperturas más jugadas."}
 ```
 
 ::: interpretacion
@@ -539,39 +623,45 @@ automáticamente, sin necesidad de conocer sus nombres.
 
 # Aprendizaje supervisado {#supervisado}
 
-El análisis exploratorio muestra que el resultado de una partida
-depende sobre todo de la diferencia de Elo y que cada apertura parece
-tener un rendimiento distinto para las blancas. A partir de ello se
-plantean dos tareas de clasificación binaria con la misma variable
-objetivo, **¿ganan las blancas?** (las tablas cuentan como "No"), que
-se diferencian en la información disponible en el momento de predecir:
+El **aprendizaje supervisado** consiste en entrenar un modelo con
+ejemplos de los que ya se conoce la respuesta para que aprenda a
+predecirla en casos nuevos. El análisis exploratorio muestra que el
+resultado de una partida depende sobre todo de la diferencia de Elo,
+que cada apertura parece tener un rendimiento distinto para las blancas
+y que la forma de jugar cambia con el nivel. A partir de ello se
+plantean tres tareas:
 
-| Tarea | Pregunta | Información disponible | Script |
-|----------|----------------------------|----------------------------|--------------------|
-| [1](#tarea1) | ¿Quién gana, antes de jugar? | Elo, ritmo, tipo de evento, año, hora y títulos | `supervisado_t1.R` |
-| [2](#tarea2) | ¿Quién gana, tras la apertura? | Elo, ritmo y la apertura jugada (5 jugadas por bando) | `supervisado.R` |
+| Tarea | Pregunta | Variable objetivo | Tipo | Información disponible | Script |
+|-------|---------------------|------------------|-------------|---------------------------|-----------------|
+| [1](#tarea1) | ¿Quién gana, antes de jugar? | Ganan las blancas (sí / no) | Clasificación binaria | Elo, ritmo, tipo de evento, año, hora y títulos | `supervisado_t1.R` |
+| [2](#tarea2) | ¿Quién gana, tras la apertura? | Ganan las blancas (sí / no) | Clasificación binaria | Elo, ritmo y la apertura jugada (5 jugadas por bando) | `supervisado_t2.R` |
+| [3](#tarea3) | ¿Qué nivel tienen los jugadores? | Elo medio de la partida | Regresión | La partida completa, sin el Elo | `supervisado_t3.R` |
 
-Comparar ambas permite responder a la pregunta de fondo: **¿saber qué
-apertura se ha jugado mejora la predicción respecto a conocer solo a
-los jugadores?**
+Las tareas 1 y 2 comparten la variable objetivo, **¿ganan las
+blancas?** (las tablas cuentan como "No"), y se diferencian en la
+información disponible en el momento de predecir. Compararlas permite
+responder a la pregunta de fondo: **¿saber qué apertura se ha jugado
+mejora la predicción respecto a conocer solo a los jugadores?** La
+tarea 3 mira la relación desde el otro lado: si el Elo decide tanto el
+resultado, **¿deja también huella en la forma de jugar?**
 
 ## Metodología común
 
-Las dos tareas siguen la misma metodología. Todos los modelos se
-entrenan con **caret** (`train()`), que da una
-interfaz común a modelos muy distintos y automatiza la validación
-cruzada y la búsqueda de hiperparámetros.
+Las tres tareas siguen la misma metodología. Los datos se dividen en
+un **80 % de entrenamiento y un 20 % de test** estratificados; el test
+se aparta hasta la evaluación final. Todos los modelos se entrenan con
+el paquete **caret**, que da una interfaz común a modelos muy distintos
+y automatiza la validación cruzada y la búsqueda de hiperparámetros.
 
-**Validación cruzada de 5 particiones** (`trainControl(method = "cv",
-number = 5)`). El entrenamiento se divide en 5 partes; cada combinación
-de hiperparámetros se entrena 5 veces con 4 partes y se evalúa en la
-restante. Se elige la combinación con mejor media y caret reentrena con
-ella el modelo sobre todo el entrenamiento. Antes de cada `train()` se
-fija la misma semilla, de modo que todos los modelos se evalúan sobre
-las mismas particiones y se pueden comparar directamente.
+**Validación cruzada de 5 particiones.** El entrenamiento se divide en
+5 partes; cada combinación de hiperparámetros se entrena 5 veces con 4
+partes y se evalúa en la restante. Se elige la combinación con mejor
+media y se reentrena con ella el modelo sobre todo el entrenamiento.
+Todos los modelos de una misma tarea se evalúan sobre las mismas
+particiones, así que se pueden comparar directamente.
 
-**Métrica: AUC.** Cada modelo devuelve una **probabilidad** de que
-ganen las blancas. Para convertirla en una predicción "Si"/"No" hay que
+**Métrica de las tareas de clasificación (1 y 2): AUC.** Cada modelo
+devuelve una **probabilidad** de que ganen las blancas. Para convertirla en una predicción "Si"/"No" hay que
 fijar un umbral (normalmente 0,5), y cada umbral da una
 **sensibilidad** o *tpr* (proporción de victorias blancas detectadas) y
 una **tasa de falsos positivos** o *fpr* (proporción de partidas que no
@@ -580,20 +670,19 @@ ganan las blancas pero el modelo dice que sí). La **curva ROC** dibuja
 bajo esa curva: la probabilidad de que, tomando al azar una partida que
 ganan las blancas y otra que no, el modelo dé mayor probabilidad a la
 primera. Un AUC de 0,5 es azar y 1 es una clasificación perfecta. Se
-optimiza el AUC (`metric = "ROC"`, con `summaryFunction =
-twoClassSummary`) porque no depende del umbral y evalúa la calidad de
+optimiza el AUC porque no depende del umbral y evalúa la calidad de
 las probabilidades. Además se informa de la **accuracy** (% de
 aciertos), el **kappa** (acierto corregido por el que se obtendría por
 azar) y la sensibilidad y especificidad con umbral 0,5.
 
-**Curvas ROC con ROCR.** Como en las prácticas de clase, en el test
-las curvas ROC y el AUC se calculan con **ROCR**:
-`prediction(probabilidades, etiquetas)` crea el objeto de predicción y
-`performance(pred, "tpr", "fpr")` y `performance(pred, "auc")` dan la
-curva y el área. `performance(pred, "acc")` da la accuracy para cada
-umbral.
+En el test, las curvas ROC, el AUC y la accuracy para cada umbral se
+calculan con el paquete **ROCR**, el mismo que se usó en las prácticas.
 
-### Modelo de referencia: la fórmula Elo
+**Métrica de la tarea de regresión (3): RMSE.** Es el error típico de
+la predicción en puntos de Elo; se acompaña del MAE y el R² (ver la
+[tarea 3](#tarea3)).
+
+### Modelo de referencia de las tareas 1 y 2: la fórmula Elo
 
 Antes de entrenar nada conviene saber cuánto se puede acertar "gratis".
 La fórmula Elo ya da una probabilidad para cada partida:
@@ -637,17 +726,17 @@ que no hace falta imputar.
 
 ### Partición y preprocesamiento
 
-Los datos se dividen con `createDataPartition()` en un **80 % de
+Los datos se dividen en un **80 % de
 entrenamiento y un 20 % de test**, de forma estratificada, igual que
 en la tarea 2.
 
 El preprocesamiento se ajusta **solo con el entrenamiento** y después
 se aplica igual al test:
 
-- **Codificación *one-hot*** con `dummyVars(fullRank = TRUE)`: cada
+- **Codificación *one-hot***: cada
   variable categórica se convierte en indicadoras 0/1, dejando una
   categoría como referencia.
-- **Eliminación de variables casi constantes** con `nearZeroVar()`: se
+- **Eliminación de variables casi constantes**: se
   descartan `r paste(make.names(colnames(suppressWarnings(predict(dummy, train_raw))))[nzv_t1], collapse = " y ")`,
   que casi siempre valen lo mismo (los torneos suizos y los jugadores
   titulados son muy raros) y no ayudan a distinguir partidas.
@@ -744,8 +833,18 @@ resultados_test_t1 |>
          Especificidad = especificidad, AUC = auc)
 ```
 
-```{r fig-10, fig.cap = "Figura 10. Curvas ROC en test de la tarea 1 (ROCR)."}
+La figura siguiente muestra las curvas ROC en test de los dos modelos y
+de la fórmula Elo, que se dibuja más gruesa y por debajo para que se vea
+aunque otra curva coincida con ella. Cuanto más se acerca una curva a la
+esquina superior izquierda, mejor separa el modelo las partidas que
+ganan las blancas de las que no; la diagonal discontinua es el azar
+(AUC = 0,5).
+
+```{r fig-10, fig.cap = "Figura 10. Curvas ROC en test de la tarea 1."}
 ```
+
+::: interpretacion
+**Interpretación.**
 
 - Los dos modelos superan claramente a la clase mayoritaria (≈ 59 %
   frente a 50 % de accuracy), pero **ninguno supera a la fórmula Elo**.
@@ -760,13 +859,21 @@ resultados_test_t1 |>
   (`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "RF"], 0.001)`):
   su flexibilidad no aporta nada y lo hace un poco peor que la regla
   más simple.
+:::
 
 ### Importancia de variables
+
+La figura siguiente ordena las variables según su importancia en el
+random forest, escalada de 0 (la menos importante) a 100 (la más
+importante). La importancia mide cuánto mejoran en conjunto las
+divisiones de los árboles que usan cada variable (reducción del índice
+de Gini).
 
 ```{r fig-11, fig.cap = "Figura 11. Importancia de variables en el random forest de la tarea 1."}
 ```
 
-`elo_diff` es con diferencia la variable más importante, seguida de
+::: interpretacion
+**Interpretación.** `elo_diff` es con diferencia la variable más importante, seguida de
 `elo_medio`. `hora_utc`, `anio` y el control de tiempo aparecen por
 encima de la modalidad y el tipo de evento, pero hay que interpretarlo
 con cautela: la importancia del random forest **favorece a las
@@ -774,6 +881,7 @@ variables continuas**, que ofrecen muchos puntos de corte posibles,
 frente a las indicadoras 0/1. Que la red elástica las anule o las deje
 con coeficientes despreciables confirma que no aportan información
 útil.
+:::
 
 ### Conclusiones de la tarea 1
 
@@ -859,7 +967,7 @@ blancas. La apertura de referencia, la más jugada, es la
 
 ### Partición entrenamiento / test
 
-Los datos se dividen con `caret::createDataPartition()` en un **80 %
+Los datos se dividen en un **80 %
 de entrenamiento** y un **20 % de test**, de forma estratificada para
 que las dos partes tengan la misma proporción de victorias blancas. El
 test se aparta y **no se usa para nada** hasta la evaluación final: ni
@@ -878,8 +986,7 @@ estimar honestamente cómo funcionaría el modelo con partidas nuevas.
 ```
 
 
-Se comparan cuatro familias de modelos vistas en clase, de complejidad
-creciente.
+Se comparan cuatro familias de modelos de complejidad creciente.
 
 #### Regresión logística
 
@@ -903,17 +1010,17 @@ Un árbol divide las partidas de forma recursiva con preguntas del tipo
 "¿`elo_diff` ≥ 24?" y asigna a cada hoja la proporción de victorias
 blancas de las partidas de entrenamiento que caen en ella. En cada nodo
 elige la división que deja los grupos hijos más "puros", y la pureza se
-puede medir de dos formas, igual que en la práctica de clase:
+puede medir de dos formas:
 
-- **Índice de Gini** (CART, opción por defecto de `rpart`):
+- **Índice de Gini** (el criterio de CART):
   $1 - \sum_k p_k^2$.
-- **Ganancia de información** (la heurística de ID3/C4.5,
-  `parms = list(split = "information")`): reducción de la entropía
+- **Ganancia de información** (la heurística de ID3/C4.5): reducción
+  de la entropía
   $-\sum_k p_k \log_2 p_k$.
 
 Un árbol sin límite memoriza el entrenamiento (**sobreajuste**), así
 que se poda con el **parámetro de complejidad `cp`**: una división solo
-se mantiene si mejora el ajuste al menos en `cp`. caret elige `cp` por
+se mantiene si mejora el ajuste al menos en `cp`. `cp` se elige por
 validación cruzada entre
 `r paste(format(grid_cp$cp, scientific = FALSE, drop0trailing = TRUE), collapse = ", ")`.
 
@@ -925,23 +1032,22 @@ superponen en la figura 13): ambos alcanzan el máximo AUC en validación
 cruzada con **cp = `r format(m_gini$bestTune$cp, scientific = FALSE)`**
 (`r auc_cv("Árbol (Gini)")` con Gini y
 `r auc_cv("Árbol (ganancia de información)")` con ganancia de
-información). Igual que en la práctica de clase, el criterio de división
-influye poco; lo que de verdad importa es **la poda**: con `cp` muy
+información). El criterio de división influye poco; lo que de verdad importa es **la poda**: con `cp` muy
 pequeño el árbol crece hasta memorizar el ruido del entrenamiento y el
 AUC baja (**sobreajuste**); con `cp` grande se queda en muy pocas
 divisiones y tampoco distingue bien (**infraajuste**).
 
 El árbol elegido es demasiado grande para dibujarlo, así que para ver
-su estructura se ajusta directamente con `rpart` el mismo árbol (Gini)
-limitado a **profundidad 3** y se dibuja con `fancyRpartPlot()` del
-paquete rattle, como en clase. Cada nodo indica la clase mayoritaria,
+su estructura se ajusta el mismo árbol (Gini) limitado a **profundidad
+3**. Cada nodo indica la clase mayoritaria,
 la proporción de "No" y "Si" y el % de partidas de entrenamiento que
 llegan a él:
 
 ```{r fig-12, fig.cap = "Figura 12. Árbol de decisión (Gini) de profundidad 3."}
 ```
 
-Las 7 divisiones utilizan **únicamente `elo_diff`**: ni la apertura,
+::: interpretacion
+**Interpretación.** Las 7 divisiones utilizan **únicamente `elo_diff`**: ni la apertura,
 ni la modalidad, ni el nivel medio aparecen. El árbol se limita a
 reconstruir "a escalones" la curva de la fórmula Elo: con más de 317
 puntos de ventaja las blancas ganan el 87 % de las partidas y con más de
@@ -950,6 +1056,7 @@ puntos de ventaja las blancas ganan el 87 % de las partidas y con más de
 de las partidas porque las tablas cuentan como "No". Es un primer
 indicio de la conclusión principal: **la apertura apenas añade
 información al Elo**.
+:::
 
 #### k vecinos más cercanos (k-NN)
 
@@ -957,10 +1064,9 @@ k-NN no construye un modelo: para clasificar una partida busca las *k*
 partidas de entrenamiento más parecidas (distancia euclídea) y devuelve
 la proporción de ellas que ganaron las blancas. Como se basa en
 distancias, las variables deben estar en la misma escala: si no,
-`elo_medio` (cientos de puntos) dominaría a las indicadoras 0/1. Igual
-que en la práctica de clase se **normalizan al rango [0, 1]**
-(min-max), aquí con `preProcess = "range"` de caret, que calcula el
-mínimo y el máximo dentro de cada partición de la validación cruzada.
+`elo_medio` (cientos de puntos) dominaría a las indicadoras 0/1. Por
+eso se **normalizan al rango [0, 1]** (min-max), calculando el mínimo y
+el máximo dentro de cada partición de la validación cruzada.
 El hiperparámetro es *k*: con pocos vecinos la predicción sigue el
 ruido de unas pocas partidas y con muchos se suaviza.
 
@@ -980,8 +1086,17 @@ distintos se reduce la varianza de un árbol individual. Se ajusta
 
 #### Ajuste de hiperparámetros
 
+La figura siguiente muestra el AUC medio en validación cruzada para
+cada valor probado de los hiperparámetros: `cp` en los dos árboles
+(izquierda, en escala logarítmica), el número de vecinos *k* en k-NN
+(centro) y `mtry` en el random forest (derecha). En cada modelo se
+elige el valor de mayor AUC.
+
 ```{r fig-13, fig.cap = "Figura 13. Ajuste de hiperparámetros por validación cruzada."}
 ```
+
+::: interpretacion
+**Interpretación.**
 
 - **Árboles** (izquierda): el AUC es máximo en un `cp` intermedio y
   baja hacia los dos extremos, el compromiso entre sobreajuste e
@@ -995,6 +1110,7 @@ distintos se reduce la varianza de un árbol individual. Se ajusta
   con muy pocas variables candidatas muchas
   divisiones no pueden usar `elo_diff`, y con muchas los árboles se
   parecen demasiado entre sí.
+:::
 
 ### Comparación de modelos en validación cruzada
 
@@ -1007,10 +1123,17 @@ resumen_cv |>
             `AUC (CV)` = paste0(number(auc_cv, 0.001), " ± ", number(auc_cv_sd, 0.001)))
 ```
 
+La figura siguiente muestra, para cada modelo, el AUC obtenido en cada
+una de las 5 particiones de la validación cruzada (puntos) resumido con
+un diagrama de caja. Todos los modelos se evalúan sobre las mismas
+particiones, así que se pueden comparar directamente: cuanto más a la
+derecha, mejor, y cuanto más estrecha la caja, más estable.
+
 ```{r fig-14, fig.cap = "Figura 14. AUC de cada modelo en las 5 particiones de la validación cruzada."}
 ```
 
-La **regresión logística** es el mejor modelo en validación cruzada y
+::: interpretacion
+**Interpretación.** La **regresión logística** es el mejor modelo en validación cruzada y
 también el más estable entre particiones. Árboles y random forest
 quedan empatados por debajo y k-NN es el último. Que el modelo más
 sencillo gane a los flexibles tiene una explicación: la relación entre
@@ -1018,8 +1141,9 @@ la variable dominante (`elo_diff`) y el resultado es **suave y
 monótona** (la curva de la figura 3), justo la forma que una regresión
 logística representa de manera exacta, mientras que árboles y random
 forest solo pueden aproximarla a escalones.
+:::
 
-### Evaluación final en test (ROCR)
+### Evaluación final en test
 
 Una vez elegido cada modelo, se evalúa **una única vez** sobre las
 `r comma(nrow(test))` partidas de test.
@@ -1034,10 +1158,15 @@ metricas_test |>
             Especificidad = percent(especificidad, 0.1))
 ```
 
-```{r fig-15, fig.cap = "Figura 15. Curvas ROC en test calculadas con ROCR."}
+La figura siguiente muestra las curvas ROC en test de los cinco modelos
+y de la fórmula Elo, con el AUC de cada uno abajo a la derecha. La
+diagonal punteada es el azar (AUC = 0,5).
+
+```{r fig-15, fig.cap = "Figura 15. Curvas ROC en test de la tarea 2."}
 ```
 
-Los resultados en test confirman los de la validación cruzada, lo que
+::: interpretacion
+**Interpretación.** Los resultados en test confirman los de la validación cruzada, lo que
 indica que los modelos no están sobreajustados:
 
 - La **regresión logística** obtiene un AUC de
@@ -1059,6 +1188,7 @@ esperable: Lichess empareja a jugadores de nivel parecido (en la mitad
 de las partidas de test la diferencia de Elo es menor de
 `r round(median(abs(test$elo_diff)))` puntos), y a igualdad de nivel
 una partida de ajedrez online es casi una moneda al aire.
+:::
 
 **Matriz de confusión del mejor modelo (`r mejor`) con umbral 0,5**
 (filas: predicción; columnas: resultado real):
@@ -1082,16 +1212,25 @@ forma equilibrada, como cabe esperar con clases balanceadas y umbral
 
 #### Elección del umbral
 
-```{r fig-16, fig.cap = "Figura 16. Accuracy en test según el umbral de decisión (ROCR)."}
+Con umbral 0,5 se predice que ganan las blancas si su probabilidad
+supera 0,5, pero el umbral se puede mover. La figura siguiente muestra
+la accuracy en test de la regresión logística y de la fórmula Elo para
+cada umbral. El punto
+marca el umbral con mayor accuracy, la línea vertical gris el umbral
+0,5 y la línea discontinua la accuracy de predecir siempre la misma
+clase.
+
+```{r fig-16, fig.cap = "Figura 16. Accuracy en test según el umbral de decisión."}
 ```
 
-Con `performance(pred, "acc")` de ROCR se calcula la accuracy para
-todos los umbrales posibles. Para ambos modelos es máxima muy cerca de
+::: interpretacion
+**Interpretación.** Para ambos modelos la accuracy es máxima muy cerca de
 0,5 (`r paste0(number(mejor_umbral$umbral, 0.001), " para la ", str_replace(mejor_umbral$modelo, "^.", tolower), collapse = " y ")`)
 y la mejora respecto a 0,5 es de unas décimas de punto. Como las dos
 clases están equilibradas y ambos errores tienen el mismo coste, **0,5
 es el umbral adecuado**. Lejos de 0,5 la accuracy cae hacia el 50 % de
 predecir siempre la misma clase (línea discontinua).
+:::
 
 ### ¿Cuánto aporta la apertura?
 
@@ -1100,8 +1239,8 @@ de test**, la regresión logística con apertura frente a la misma
 logística sin ella y frente a la fórmula Elo. Las diferencias de AUC son
 pequeñas, así que cada una se acompaña de un **intervalo de confianza
 del 95 % por *bootstrap***: se remuestrea el test con reemplazamiento
-500 veces, se recalcula la diferencia de AUC en cada remuestra (con
-ROCR) y se toman los percentiles 2,5 % y 97,5 %. Si el intervalo no
+500 veces, se recalcula la diferencia de AUC en cada remuestra y se
+toman los percentiles 2,5 % y 97,5 %. Si el intervalo no
 contiene el 0, la diferencia es estadísticamente significativa.
 
 ```{r sup-aporte, results = "hide"}
@@ -1126,9 +1265,17 @@ La regresión logística permite ver además el efecto de cada apertura
 expresa como *odds ratio* respecto a la apertura de referencia (la
 `r ref_apertura`): un valor de 1,10 significa que las probabilidades a
 favor de que ganen las blancas son un 10 % mayores con esa apertura.
+En la figura siguiente cada punto es el *odds ratio* de una apertura y
+la línea horizontal, su intervalo de confianza del 95 %; en rojo, las
+aperturas con efecto significativo (*p* < 0,05). La línea vertical
+marca el 1: un intervalo que la cruza indica que la apertura no se
+distingue de la de referencia.
 
 ```{r fig-17, fig.cap = "Figura 17. Efecto de cada apertura en la regresión logística."}
 ```
+
+::: interpretacion
+**Interpretación.**
 
 - La mayoría de las aperturas **no tienen un efecto significativo**
   (intervalo que cruza el 1). Solo
@@ -1162,6 +1309,7 @@ favor de que ganen las blancas son un 10 % mayores con esa apertura.
   favorito rinde algo menos de lo que predice la fórmula**, como se
   observó en la figura 3. Como el AUC solo depende del orden de las
   probabilidades y ambas crecen con `elo_diff`, el AUC es el mismo.
+:::
 
 ### Conclusiones de la tarea 2
 
@@ -1184,9 +1332,274 @@ favor de que ganen las blancas son un 10 % mayores con esa apertura.
   juego, ECO, primera jugada…) se probaron y se descartaron porque no
   cambiaban el AUC y solo complicaban el análisis.
 
+## Tarea 3 · ¿Qué nivel tienen los jugadores? {#tarea3}
+
+### Planteamiento
+
+Las tareas 1 y 2 muestran que el Elo decide el resultado. La tarea 3 da
+la vuelta a la pregunta: si el nivel de los jugadores condiciona tanto
+la partida, ¿se puede reconocer ese nivel solo mirando cómo se ha
+jugado?
+
+> **Sin conocer el Elo de los jugadores, y solo con la información de la
+> propia partida, ¿se puede estimar su nivel (el Elo medio de la
+> partida)?**
+
+El análisis exploratorio da motivos para pensar que sí: con el nivel
+cambian el ritmo que se elige (figura 2), la frecuencia de tablas
+(figura 4), la forma de terminar (figura 5) y la primera jugada
+(figura 8).
+
+A diferencia de las tareas 1 y 2, es un problema de **regresión**: la
+variable objetivo es un número, el **Elo medio** de la partida (la
+media del Elo de los dos jugadores), y no una categoría. Clasificar por
+tramos de Elo perdería información y haría que, por ejemplo, 1499 y
+1500 fueran clases distintas. Como la partida ya se ha jugado entera,
+se puede usar todo lo que pasó en ella (duración, forma de terminar,
+resultado…): aquí no hay *data leakage*, porque la variable objetivo no
+se calcula a partir de esa información.
+
+### Diseño del experimento
+
+| Decisión | Justificación |
+|------------------|-------------------------------------------------|
+| **Aprendizaje supervisado** | Se conoce la respuesta correcta (el Elo) de cada partida, así que el modelo puede aprender de ejemplos etiquetados. No existe una fórmula conocida que relacione la forma de jugar con el Elo, por eso se aprende de los datos. |
+| **Test separado (20 %)** | El test no se usa para nada hasta el final: ni para elegir modelo ni para ajustar parámetros. Así su error es una estimación honesta del error con partidas nuevas. La partición es estratificada (con una variable numérica se reparte por cuantiles del Elo) para que entrenamiento y test tengan la misma distribución de niveles. |
+| **Validación cruzada con k = 5** | Se usa dentro del 80 % de entrenamiento para ajustar los hiperparámetros y comparar modelos. Con una sola partición entrenamiento / validación el resultado dependería del azar de esa partición; con 5 particiones se promedian 5 estimaciones. |
+| **k = 5 y no LOOCV** | LOOCV (*leave-one-out*) entrena el modelo tantas veces como observaciones: ≈ 40 000 entrenamientos por modelo y por combinación de hiperparámetros, algo inasumible con un random forest. Además, sus 40 000 modelos son casi idénticos, por lo que su estimación del error tiene más varianza. La ventaja de LOOCV (menos sesgo, al entrenar con casi todos los datos) es irrelevante aquí: con k = 5 cada modelo ya se entrena con ≈ 32 000 partidas. k = 5 o 10 es el compromiso habitual entre sesgo y varianza (James et al., *ISLR*, cap. 5). |
+| **Mismas particiones para todos** | Los tres modelos se evalúan en exactamente las mismas 5 particiones, para que la comparación sea justa y emparejada. |
+| **RMSE como métrica de selección** | Está en puntos de Elo, así que es fácil de interpretar, y penaliza más los errores grandes. Se muestran también el MAE y el R². |
+| **Modelo de referencia** | Predecir siempre el Elo medio del entrenamiento. Un modelo solo es útil si mejora claramente ese error. |
+| **Tres modelos de complejidad creciente** | **Regresión lineal**: referencia sencilla e interpretable. **Red elástica** (glmnet): regresión lineal con penalización, útil porque hay variables correlacionadas (modalidad y tiempo de reloj, % de capturas y % de peón...). **Random forest**: capta relaciones no lineales e interacciones, admite variables numéricas y categóricas sin escalarlas y es robusto a valores atípicos. Se descartan métodos como k-NN o SVM porque necesitan escalar los datos y son muy lentos con 40 000 partidas. |
+
+### Variables predictoras
+
+Solo se pueden usar datos **de la propia partida**. Quedan fuera todas
+las variables que contienen el Elo o se calculan a partir de él
+(`WhiteElo`, `BlackElo`, `elo_diff`, `elo_esperado_blancas`,
+`elo_tramo`) y `hay_titulado`, porque los títulos dependen del nivel
+del jugador y no de la partida. Tampoco se usan las variables de reloj
+y de evaluación del motor, porque faltan en la mayoría de partidas.
+
+Además de las variables ya preparadas en el preprocesamiento, a partir
+de la lista de movimientos (`jugadas_san`) se calcula qué proporción de
+los movimientos son de cada tipo. En la notación de los movimientos,
+una `x` indica una **captura**, un `+` un **jaque** y una `Q` que se
+mueve la **dama**; los movimientos de **peón** son los que empiezan por
+una letra minúscula. La idea es que un principiante y un experto no
+mueven las piezas de la misma forma. Estas variables se calculan
+partida a partida y no usan el Elo, así que calcularlas antes de
+separar entrenamiento y test no filtra información.
+
+| Grupo | Variables |
+|---------------------|-----------------------------------------------|
+| Partida | `modalidad`, `tc_base_s`, `tc_inc_s`, `tipo_evento`, `anio` |
+| Resultado y final | `ganador`, `terminacion`, `n_plies`, `jaque_mate` |
+| Desarrollo | `enroque_blancas`, `enroque_negras`, `eco_familia`, `primera_jugada` (las 5 más jugadas y el resto en "Otras") |
+| Estilo de juego (nuevas) | `pct_capturas`, `pct_jaques`, `pct_dama`, `pct_peon` |
+
+```{r t3-datos}
+```
+
+Quedan `r comma(nrow(datos_t3))` partidas y `r ncol(datos_t3) - 1`
+variables predictoras, sin valores perdidos.
+
+### Partición y validación cruzada
+
+Se separa un 20 % de las partidas como **conjunto de test**. Los modelos
+se entrenan solo con el 80 % restante
+(`r comma(nrow(train_t3))` partidas) y al final se evalúan una única vez
+con el test (`r comma(nrow(test_t3))` partidas).
+
+```{r t3-particion}
+```
+
+Dentro del entrenamiento se usa **validación cruzada de 5
+particiones**, creadas una sola vez y compartidas por los tres modelos.
+Las métricas son:
+
+-   **RMSE**: error típico de la predicción, en puntos de Elo. Cuanto
+    más bajo, mejor. Es la métrica con la que se eligen los
+    hiperparámetros.
+-   **MAE**: error medio en valor absoluto, también en puntos de Elo.
+-   **R²**: proporción de la variabilidad del Elo que explica el modelo,
+    entre 0 y 1. Cuanto más alto, mejor.
+
+```{r t3-control}
+```
+
+### Modelos
+
+-   **Regresión lineal**: el Elo se calcula como una suma
+    ponderada de las variables. Como el objetivo es predecir y no
+    interpretar los coeficientes, no hace falta comprobar sus supuestos
+    (normalidad de los residuos, etc.): su validez se mide con el error
+    en validación cruzada.
+-   **Red elástica**: regresión lineal con penalización, que reduce el
+    peso de las variables poco útiles para evitar el sobreajuste. Se
+    prueban 3 valores de `alpha` y 3 de `lambda`.
+-   **Random forest**: combina muchos árboles de decisión y puede
+    captar relaciones no lineales entre las variables. Se ajustan por
+    validación cruzada el número
+    de variables que se prueban en cada división (`mtry`) y el criterio
+    de división (`splitrule`). El número de árboles se fija en 100:
+    añadir más árboles no provoca sobreajuste, solo estabiliza las
+    predicciones, y a partir de unos cien la mejora es muy pequeña
+    frente al coste de tiempo.
+
+```{r t3-modelos}
+```
+
+La red elástica elige `alpha` = `r m_glmnet_t3$bestTune$alpha` y
+`lambda` = `r signif(m_glmnet_t3$bestTune$lambda, 2)`, y el random
+forest `mtry` = `r m_ranger_t3$bestTune$mtry` con la regla
+`r m_ranger_t3$bestTune$splitrule` (reducción de la varianza).
+
+### Comparación en validación cruzada
+
+```{r t3-comparativa-cv, results = "hide"}
+```
+
+```{r t3-tabla-cv}
+tabla_cv_t3 |>
+  transmute(Modelo = modelo,
+            `RMSE (CV)` = paste0(number(media_RMSE, 0.1), " ± ", number(sd_RMSE, 0.1)),
+            `MAE (CV)`  = number(media_MAE, 0.1),
+            `R² (CV)`   = number(media_Rsquared, 0.001))
+```
+
+La figura siguiente muestra el RMSE de cada modelo en las 5 particiones
+de la validación cruzada (puntos), resumido con un diagrama de caja.
+Cuanto más a la izquierda, menor es el error.
+
+```{r fig-18, fig.cap = "Figura 18. RMSE de cada modelo en las 5 particiones de la validación cruzada (tarea 3)."}
+```
+
+::: interpretacion
+**Interpretación.** Las cajas son estrechas, así que los resultados son
+estables entre particiones. **El random forest es el que menos se
+equivoca** (≈ `r number(met_cv_t3("Random forest"), 1)` puntos de Elo
+frente a ≈ `r number(met_cv_t3("Regresión lineal"), 1)` de los otros dos),
+porque capta relaciones que una recta no puede representar (por
+ejemplo, que el efecto de la duración de la partida cambie según la
+modalidad). La regresión lineal y la red elástica obtienen
+prácticamente el mismo error: con tantas partidas y relativamente pocas
+variables, la penalización de la red elástica no aporta nada.
+:::
+
+Para comprobar si las diferencias son **estadísticamente
+significativas** se hace una prueba *t* emparejada por partición (cada par de modelos se compara en las mismas
+5 particiones), con corrección de Bonferroni por hacer 3 comparaciones:
+
+```{r t3-tabla-contrastes}
+contrastes_t3 |>
+  transmute(`Comparación` = comparacion,
+            `Diferencia de RMSE` = number(diferencia, 0.1),
+            `p (Bonferroni)` = if_else(p_bonferroni < 0.001, "< 0,001",
+                                       number(p_bonferroni, 0.001, decimal.mark = ",")))
+```
+
+La mejora del random forest es significativa frente a los dos modelos
+lineales (*p* < 0,001), mientras que entre la regresión lineal y la red
+elástica no hay diferencia (*p* =
+`r number(contrastes_t3$p_bonferroni[1], 0.01)`). Se elige el **random
+forest**.
+
+### Evaluación en test
+
+El modelo se ha elegido solo con la validación cruzada, y ahora se
+evalúa **una única vez** con las partidas de test. Como referencia se
+compara con un "modelo" que no sabe nada y predice siempre el Elo medio
+del entrenamiento: si un modelo no mejora ese error, no está
+aprendiendo nada útil.
+
+```{r t3-test, results = "hide"}
+```
+
+```{r t3-tabla-test}
+resultados_test_t3 |>
+  transmute(Modelo = modelo, RMSE = number(RMSE, 0.1), MAE = number(MAE, 0.1),
+            `R²` = if_else(is.na(Rsquared), "—", number(Rsquared, 0.001)))
+```
+
+En test el random forest se equivoca en unos
+`r number(met_test_t3("Random forest"), 1)` puntos de Elo (RMSE) y explica
+en torno al `r percent(met_test_t3("Random forest", "Rsquared"), 1)` de la
+variabilidad del Elo (R²), mientras que predecir siempre la media da un
+error de unos `r number(met_test_t3("Media del entrenamiento"), 1)` puntos:
+el modelo reduce el error un
+`r percent(1 - met_test_t3("Random forest") / met_test_t3("Media del entrenamiento"), 1)`
+respecto a no saber nada. El error en test es casi igual al de la
+validación cruzada (≈ `r number(met_cv_t3("Random forest"), 1)`), lo que
+confirma que el modelo no está sobreajustado.
+
+La figura siguiente compara, para cada partida de test, su Elo medio
+real (eje horizontal) con el que predice el random forest (eje
+vertical). Si el modelo acertara siempre, todos los puntos estarían
+sobre la línea roja; la línea azul es la tendencia de las predicciones.
+
+```{r fig-19, fig.cap = "Figura 19. Elo medio real frente al predicho por el random forest en test."}
+```
+
+::: interpretacion
+**Interpretación.** Los puntos siguen la dirección de la línea roja,
+así que **el modelo sí capta el nivel de los jugadores**, pero la nube
+es ancha y aplanada: la línea azul tiene menos pendiente que la roja,
+es decir, el modelo tiende a subir el Elo de los jugadores débiles y a
+bajar el de los fuertes, acercando sus predicciones a la media. Es lo
+habitual en un modelo de regresión con un R² modesto: cuando la
+información no basta para afinar, la mejor apuesta es quedarse cerca de
+la media. Distingue bien una partida de nivel bajo de una de nivel
+alto, pero no afina el Elo exacto.
+:::
+
+### Importancia de variables
+
+La figura siguiente muestra las 10 variables más importantes para el
+random forest, escaladas de 0 a 100. La importancia mide cuánto reducen
+en conjunto el error (la varianza) las divisiones de los árboles que
+usan cada variable.
+
+```{r fig-20, fig.cap = "Figura 20. Importancia de variables en el random forest de la tarea 3."}
+```
+
+::: interpretacion
+**Interpretación.** Las variables más útiles para adivinar el nivel son
+la duración de la partida (`n_plies`) y las que describen **el estilo
+de juego**: la proporción de capturas, de movimientos de dama y de peón
+y de jaques. Les siguen el tiempo de reloj (`tc_base_s`) y el año de la
+partida (`anio`), ya que el nivel medio de Lichess ha cambiado con los
+años. Esto confirma lo visto en el análisis exploratorio: los jugadores
+de distinto nivel no mueven las piezas igual y eligen ritmos de juego
+diferentes. Hay que tener en cuenta que esta medida de importancia
+tiende a favorecer a las variables numéricas frente a las de sí / no.
+:::
+
+### Conclusiones de la tarea 3
+
+-   **Respuesta a la pregunta:** a partir de la partida se puede
+    estimar el nivel de los jugadores mejor que prediciendo siempre la
+    media (≈ `r number(met_test_t3("Random forest"), 1)` frente a ≈
+    `r number(met_test_t3("Media del entrenamiento"), 1)` puntos de error),
+    pero el error sigue siendo grande: el modelo distingue niveles
+    bajos de altos, pero no afina el Elo exacto.
+-   El random forest es el mejor de los tres modelos probados, con una
+    diferencia significativa; la regresión lineal y la red elástica
+    quedan empatadas. A diferencia de las tareas 1 y 2, aquí la
+    flexibilidad sí compensa, porque el nivel se refleja en muchas
+    variables de forma no lineal.
+-   Las variables más importantes son las que describen cómo se mueven
+    las piezas, lo que sugiere que añadir más información de las
+    jugadas (por ejemplo, la huella de la apertura en el tablero o la
+    evaluación del motor) podría mejorar el modelo.
+-   **Limitación:** un mismo jugador puede aparecer en partidas de
+    entrenamiento y de test. Al ser una muestra de 50 000 partidas de
+    entre miles de millones repartidas en 12 años, las repeticiones son
+    pocas, pero en rigor las partidas no son totalmente independientes.
+
 ## Conclusiones del análisis supervisado
 
-Las dos tareas llegan a la misma conclusión por caminos distintos:
+Las tareas 1 y 2 llegan a la misma conclusión por caminos distintos:
 
 | | Tarea 1 · antes de jugar | Tarea 2 · tras la apertura |
 |------------------------|-------------------------|-------------------------|
@@ -1206,8 +1619,24 @@ Las dos tareas llegan a la misma conclusión por caminos distintos:
   `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "Fórmula Elo"], 0.001)`
   a `r auc_test("Fórmula Elo")` de un test a otro, porque son partidas
   distintas (la tarea 2 excluye las que terminan en 10 plies o menos,
-  así que su partición aleatoria es otra). La comparación justa es la de la tarea 2, con y
-  sin apertura sobre las mismas partidas, y ahí la diferencia es nula.
+  así que su partición aleatoria es otra). La comparación justa es la
+  de la tarea 2, con y sin apertura sobre las mismas partidas, y ahí la
+  diferencia es nula.
+- **La relación funciona en los dos sentidos, pero de forma distinta.**
+  El Elo decide el resultado, y la tarea 3 muestra que el nivel también
+  se nota en cómo se juega: a partir de la partida se estima el Elo
+  medio con un error de unos
+  `r number(met_test_t3("Random forest"), 1)` puntos, frente a
+  `r number(met_test_t3("Media del entrenamiento"), 1)` sin modelo. Pero la
+  estimación es gruesa (R² ≈
+  `r number(met_test_t3("Random forest", "Rsquared"), 0.01)`): la partida
+  distingue un nivel bajo de uno alto, no el Elo exacto.
+- En las tres tareas **los modelos complejos solo ganan cuando la
+  relación no es lineal**: en las tareas 1 y 2, donde todo depende de
+  una única variable con efecto suave (`elo_diff`), los modelos lineales
+  son los mejores; en la tarea 3, donde el nivel se refleja en muchas
+  variables que interactúan, el random forest mejora claramente a la
+  regresión lineal.
 
 # Aprendizaje no supervisado: agrupación de aperturas {#no-supervisado}
 
@@ -1285,10 +1714,15 @@ con **50 inicializaciones** (`nstart = 50`) y se queda la mejor.
 ```{r ns-eleccion-k}
 ```
 
-```{r fig-18, fig.cap = "Figura 18. Elección del número de grupos."}
+La figura siguiente muestra los dos criterios para k = 2…15: la suma
+de cuadrados intra-grupo (método del codo) y la silueta media. El punto
+rojo marca el *k* elegido.
+
+```{r fig-21, fig.cap = "Figura 21. Elección del número de grupos."}
 ```
 
-El codo no muestra un punto de corte claro (la suma de cuadrados baja
+::: interpretacion
+**Interpretación.** El codo no muestra un punto de corte claro (la suma de cuadrados baja
 de forma gradual), así que se elige el **k que maximiza la silueta: k =
 `r K`** (silueta media `r number(max(eleccion_k$silueta), 0.001)`). Las
 diferencias con k = 10 o 14 son pequeñas, y una silueta de ese orden
@@ -1296,6 +1730,7 @@ indica una estructura **moderada**: los grupos existen, pero algunas
 aperturas quedan entre dos grupos. Es lo esperable en ajedrez, donde
 muchas aperturas comparten jugadas y se transforman unas en otras
 (transposiciones).
+:::
 
 ## Grupos obtenidos
 
@@ -1314,9 +1749,15 @@ resumen_grupos |>
             `Elo medio` = round(elo_medio), Aperturas = aperturas)
 ```
 
-La huella media de cada grupo muestra qué lo define en el tablero:
+La huella media de cada grupo muestra qué lo define en el tablero. La
+figura siguiente dibuja, para cada grupo, un tablero para las blancas y
+otro para las negras: cada casilla se colorea según el porcentaje de
+partidas del grupo en que ese bando lleva alguna pieza a ella en sus 5
+primeras jugadas (cuanto más oscuro, más habitual). Solo se colorean
+las casillas que aparecen en al menos el 10 % de las partidas, y en las
+de un 50 % o más se escribe el porcentaje.
 
-```{r fig-19, fig.cap = "Figura 19. Huella media de cada grupo."}
+```{r fig-22, fig.cap = "Figura 22. Huella media de cada grupo."}
 ```
 
 ### Interpretación de los grupos
@@ -1364,18 +1805,23 @@ Para visualizar los grupos hay que reducir las `r ncol(X)` dimensiones
 a dos. Se usan las dos primeras **componentes principales** (PCA), que
 son las combinaciones de casillas que más diferencian a las aperturas.
 La PCA se usa **solo para dibujar**: k-means agrupa con todas las
-casillas.
+casillas. En la figura siguiente cada punto es una familia de aperturas,
+coloreada según su grupo de k-means y con un tamaño proporcional a su
+número de partidas; se rotulan las dos familias más jugadas de cada
+grupo.
 
-```{r fig-20, fig.cap = "Figura 20. Mapa de las familias de aperturas en las dos primeras componentes principales."}
+```{r fig-23, fig.cap = "Figura 23. Mapa de las familias de aperturas en las dos primeras componentes principales."}
 ```
 
-El eje horizontal (PC1, `r percent(var_pc[1], 1)` de la varianza)
+::: interpretacion
+**Interpretación.** El eje horizontal (PC1, `r percent(var_pc[1], 1)` de la varianza)
 separa las partidas abiertas 1.e4 e5 (derecha) de las aperturas de peón
 dama y las defensas con e6/d5 (izquierda). El vertical (PC2,
 `r percent(var_pc[2], 1)`) separa los fianchettos de las negras (abajo:
 Moderna, Pirc, India de Rey, Owen) del resto. Los grupos de k-means
 ocupan zonas bien diferenciadas del mapa, aunque con solapamientos,
 porque dos dimensiones solo recogen una parte de la información.
+:::
 
 ## Validación: clustering jerárquico
 
@@ -1394,15 +1840,22 @@ El **`r percent(pct_acuerdo, 0.1)` de las aperturas** cae en el mismo
 grupo con ambos métodos (en el grupo jerárquico mayoritario de su grupo
 de k-means): los dos encuentran prácticamente la misma estructura.
 
-```{r fig-21, fig.cap = "Figura 21. Dendrograma del clustering jerárquico (Ward). Los rectángulos marcan el corte en k grupos."}
+En el dendrograma siguiente cada hoja es una familia de aperturas y la
+altura a la que se unen dos ramas indica lo distintas que son: cuanto
+más arriba, más diferentes. Los rectángulos rojos marcan los `r K`
+grupos que resultan al cortarlo.
+
+```{r fig-24, fig.cap = "Figura 24. Dendrograma del clustering jerárquico (Ward)."}
 ```
 
-El dendrograma muestra además cómo se relacionan los grupos: la primera
+::: interpretacion
+**Interpretación.** El dendrograma muestra además cómo se relacionan los grupos: la primera
 gran división separa las partidas abiertas 1.e4 e5 (peón rey, Gambito
 de Rey, Escocesa) del resto; después se separan los fianchettos de las
 negras (Moderna y Owen), y por último las estructuras con d5 (Francesa,
 Caro-Kann, Gambito de Dama) de las aperturas de peón dama, de flanco y
 la Siciliana.
+:::
 
 ## Conclusiones del análisis no supervisado
 
@@ -1419,7 +1872,7 @@ la Siciliana.
   `r number(max(eleccion_k$silueta), 0.01)`): hay aperturas en la
   frontera entre grupos, coherente con las transposiciones.
 
-# Conclusiones generales
+# Conclusiones generales {#conclusiones}
 
 **Aprendizaje supervisado.** Tanto antes de jugar (tarea 1) como tras
 la apertura (tarea 2) se puede predecir si ganan las blancas con un
@@ -1428,7 +1881,11 @@ procede de la diferencia de Elo: los mejores modelos igualan a la
 fórmula Elo y ni el contexto de la partida ni la apertura la mejoran de
 forma significativa. Algunas aperturas tienen un efecto real pero
 pequeño. En el ajedrez online amateur la partida no se decide ni en el
-contexto ni en la apertura.
+contexto ni en la apertura. Al revés, la forma de jugar sí delata el
+nivel (tarea 3): la duración de la partida, el estilo de juego
+(capturas, jaques, movimientos de dama y de peón) y el ritmo elegido
+permiten estimar el Elo medio mejor que sin modelo, aunque con un error
+grande (≈ `r number(met_test_t3("Random forest"), 1)` puntos).
 
 **Aprendizaje no supervisado.** Las casillas que ocupa cada bando en
 sus 5 primeras jugadas bastan para agrupar las `r nrow(X)` familias de
@@ -1444,12 +1901,19 @@ nivel de los jugadores que las eligen y en el rendimiento de las
 blancas. Eso explica por qué la apertura parecía relevante en el
 análisis exploratorio pero no aporta nada al modelo una vez se conoce
 el Elo: buena parte de la diferencia entre aperturas es en realidad una
-diferencia entre los jugadores que las juegan.
+diferencia entre los jugadores que las juegan. Es la misma idea que
+confirma la tarea 3: el nivel condiciona cómo se juega, y por eso lo que
+pasa en el tablero contiene información sobre el Elo, pero no añade
+nada al Elo para predecir quién gana.
 
 **Posibles mejoras:**
 
 - Usar el grupo de apertura obtenido por clustering en lugar de la
   familia de apertura en el modelo supervisado.
+- En la tarea 3, añadir más información de las jugadas (la huella de la
+  apertura en el tablero, la evaluación del motor) y agrupar las
+  partidas por jugador, para que un mismo jugador no aparezca a la vez
+  en entrenamiento y en test.
 - Evaluar la posición con un motor de ajedrez tras el ply 10 (solo un
   ≈ 9 % de las partidas trae la evaluación de Lichess) para medir la
   ventaja real obtenida en la apertura.
