@@ -1,5 +1,6 @@
 ---
-title: "Seguimiento 2 - Equipo 7"
+title: "Análisis de partidas online de ajedrez amateur"
+subtitle: "Equipo 7"
 author: "Aarón Jesús Acuña Bellido, Javier Arellano López, Raúl Calero Capote"
 date: "`r format(Sys.Date(), '%d/%m/%Y')`"
 output:
@@ -71,181 +72,141 @@ met_test_t3 <- \(m, v = "RMSE") resultados_test_t3[[v]][resultados_test_t3$model
 .interpretacion p:last-child { margin-bottom: 0; }
 ```
 
-# Introducción
+# Resumen ejecutivo {-}
 
-Este informe estudia **50 000 partidas de ajedrez online** jugadas en
-Lichess entre 2013 y 2024 para responder a dos preguntas de fondo:
-**¿qué decide el resultado de una partida?** y **¿qué revela la forma
-de jugar sobre quien juega?** En ambas aparecen los dos protagonistas
-del trabajo: el **nivel de los jugadores**, medido por su Elo, y la
-**apertura**, es decir, la forma de empezar la partida.
+El ajedrez online reúne hoy a millones de aficionados, y muchos dedican
+horas a estudiar aperturas, las primeras jugadas de una partida,
+convencidos de que una buena apertura ayuda a ganar. Al mismo tiempo,
+cada jugador tiene una puntuación, el Elo, que mide su nivel y permite
+calcular de antemano quién debería ganar. En este trabajo analizamos 50
+000 partidas de la web Lichess, jugadas entre 2013 y 2024, para
+averiguar qué decide de verdad el resultado de una partida y qué dice la
+forma de jugar sobre el nivel de quien juega. Para ello entrenamos
+varios modelos de predicción y los comparamos con la regla de cálculo
+del Elo, que no necesita aprender nada de los datos. Los modelos
+aciertan quién gana en unas seis de cada diez partidas, prácticamente lo
+mismo que esa regla: los más complejos llegan a igualarla, pero no la
+superan, y conocer la apertura, el ritmo de juego o el tipo de torneo no
+mejora la predicción. La forma de jugar, en cambio, sí delata el nivel:
+a partir de una partida se puede distinguir si la juegan principiantes o
+jugadores fuertes, aunque no afinar su puntuación exacta. Por último, al
+agrupar las aperturas solo por las casillas que ocupan en el tablero,
+sin usar sus nombres, aparecen once familias que tienen sentido para un
+jugador y que no coinciden con el catálogo oficial. La conclusión es que
+en el ajedrez aficionado suele ganar el más fuerte, y que la apertura
+parece importar sobre todo porque cada una la eligen jugadores de
+distinto nivel.
 
-El trabajo se organiza en tres partes, cada una apoyada en la anterior:
+# Introducción {#introduccion}
 
-1.  **[Datos](#datos).** Origen de los datos, limpieza y análisis
-    exploratorio (corresponde al primer seguimiento). De aquí salen las
-    ideas que guían el resto: el Elo predice bien el resultado, el
-    juego cambia con el nivel y cada apertura deja una huella propia en
-    el tablero.
-2.  **[Aprendizaje supervisado](#supervisado).** Se entrenan modelos
-    para responder tres preguntas concretas:
-    -   [Tarea 1](#tarea1): ¿se puede predecir quién gana **antes de
-        empezar** la partida?
-    -   [Tarea 2](#tarea2): ¿mejora la predicción si además se conoce
-        **la apertura**?
-    -   [Tarea 3](#tarea3): ¿se puede adivinar **el nivel de los
-        jugadores** solo a partir de cómo se ha jugado la partida?
-3.  **[Aprendizaje no supervisado](#no-supervisado).** Se agrupan las
-    aperturas únicamente por las casillas que ocupan en el tablero, sin
-    usar sus nombres, y se comprueba si los grupos coinciden con la
-    clasificación tradicional (ECO).
+## Antecedentes
 
-Las [conclusiones generales](#conclusiones) resumen las respuestas y la
-relación entre las tres partes.
+Pocas actividades humanas están tan bien documentadas como el ajedrez.
+Las partidas se anotan desde hace siglos y la teoría de aperturas, el
+estudio de las primeras jugadas, ocupa bibliotecas enteras. Desde 1974
+esa teoría se ordena según la *Encyclopaedia of Chess Openings*
+(Matanović, 1974), que reparte las aperturas en 500 códigos, de A00 a
+E99, y sigue siendo la clasificación de referencia.
 
-Para seguir el informe no hace falta saber jugar al ajedrez: los dos
-apartados siguientes explican las reglas básicas y recogen en un
-glosario todos los términos de ajedrez y de análisis de datos que se
-usan.
+Para medir la fuerza de los jugadores, Arpad Elo propuso un sistema de
+puntuación que la federación estadounidense adoptó en 1960 y la FIDE en
+1970 (Elo, 1978). Su idea central es que la diferencia de puntuación
+entre dos jugadores fija el resultado esperado de la partida a través de
+una curva logística: con 200 puntos de ventaja, el favorito debería
+sumar de media unos 0,76 puntos por partida. Lichess utiliza una versión
+posterior, Glicko-2, que añade una medida de la incertidumbre de cada
+puntuación (Glickman, 1999) pero mantiene la misma escala y la misma
+interpretación. En este informe la llamamos Elo, como hacen los propios
+jugadores.
 
-## El ajedrez en pocas palabras
+En la última década buena parte del ajedrez se ha trasladado a
+Internet. Plataformas como Lichess, gratuita y de código abierto,
+registran millones de partidas al día, y el confinamiento de 2020 y la
+serie *Gambito de dama* dispararon el número de jugadores. Lichess
+publica además todas sus partidas puntuadas en una base de datos
+abierta (Lichess, s. f.), algo que permite estudiar el ajedrez
+aficionado a una escala que antes solo existía para las partidas de
+maestros.
 
-El ajedrez es un juego de mesa para **dos jugadores**. Uno lleva las
-piezas de color claro, llamadas **blancas**, y el otro las de color
-oscuro, llamadas **negras**. Siempre empiezan moviendo las blancas y
-después se alternan los turnos: un movimiento de blancas, uno de negras,
-y así sucesivamente.
+La relación entre la forma de jugar y el nivel ya se ha estudiado desde
+otros ángulos. Regan y Haworth (2011) estimaron la puntuación de un
+jugador a partir de la calidad de sus jugadas, medida con un motor de
+ajedrez. McIlroy-Young et al. (2020) entrenaron con partidas de Lichess
+modelos que predicen qué jugada haría una persona de un nivel concreto,
+y comprobaron que la forma de jugar cambia de manera sistemática con la
+puntuación. Y la propia fórmula de Elo es el rival que cualquier modelo
+de predicción tiene que batir.
 
-Se juega sobre un **tablero** de 8 × 8 = 64 cuadrados llamados
-**casillas**. Para poder nombrar cada casilla, las columnas se nombran
-con letras de la **a** a la **h** (de izquierda a derecha, vistas desde
-el lado de las blancas) y las filas con números del **1** al **8** (las
-blancas empiezan en las filas 1 y 2, y las negras en las filas 7 y 8).
-Así, `e4` es la casilla de la columna *e* y la fila *4*, igual que en el
-juego de "hundir la flota".
+## Motivación
 
-Cada jugador empieza con 16 piezas: 1 **rey**, 1 **dama** (o reina), 2
-**torres**, 2 **alfiles**, 2 **caballos** y 8 **peones**. Cada tipo de
-pieza se mueve de una forma distinta. El objetivo del juego es atacar al
-rey contrario de forma que no pueda escapar: eso se llama **jaque
-mate** y gana la partida quien lo consigue.
+Nuestro punto de partida es una contradicción entre dos ideas muy
+extendidas. La cultura ajedrecística da mucha importancia a la apertura:
+los aficionados memorizan variantes durante horas y abundan los cursos
+que prometen ganar más con un repertorio concreto. El sistema Elo, en
+cambio, supone que, conocido el nivel de los dos jugadores, el resultado
+esperado ya está decidido. Si la apertura pesara tanto como se cree,
+tendría que aportar información que el Elo no recoge.
 
-Una partida puede terminar de varias formas:
+El análisis exploratorio del primer seguimiento dio argumentos a las dos
+posturas. La puntuación de las blancas sigue de cerca la curva teórica
+del Elo, pero su rendimiento también cambia de una apertura a otra, y la
+elección de apertura depende a su vez del nivel: casi el 65 % de los
+jugadores por debajo de 1200 de Elo empiezan con 1.e4, frente a un 40 %
+por encima de 2400. Las diferencias entre aperturas podrían ser, por
+tanto, diferencias entre los jugadores que las eligen: un posible factor
+de confusión. Separar ambos efectos es la motivación principal del
+trabajo.
 
--   **Gana un jugador** porque da **jaque mate**, porque el rival se rinde
-    (**abandono**) o porque al rival se le acaba el tiempo del reloj
-    (**pérdida por tiempo**).
--   **Empate**, que en ajedrez se llama **tablas**: ninguno de los dos
-    gana, por ejemplo porque lo acuerdan o porque ya no es posible dar
-    jaque mate.
+La pregunta tiene además una lectura inversa. Si el nivel condiciona
+cómo se juega, lo que ocurre en el tablero debería contener información
+sobre el Elo. Y si cada apertura deja una huella reconocible en las
+casillas que ocupa, esa huella podría bastar para agrupar las aperturas
+por su estructura, sin recurrir a sus nombres.
 
-En las partidas online cada jugador tiene un **reloj** con un
-tiempo limitado para toda la partida. Según cuánto tiempo haya, las
-partidas se clasifican en distintas **modalidades** (de las más rápidas,
-de menos de un minuto, a las más lentas, de más de media hora).
+## Objetivos
 
-## Glosario de términos
+El objetivo general es averiguar qué decide el resultado de una partida
+de ajedrez online y qué revela la forma de jugar sobre quien juega. Lo
+concretamos en cuatro objetivos específicos, cada uno con su sección:
 
-La siguiente tabla recoge todos los términos de ajedrez y de análisis de
-datos que aparecen en el informe. Se puede volver a ella en cualquier
-momento.
+1.  [Tarea 1](#tarea1): medir hasta qué punto se puede predecir si
+    ganan las blancas antes de empezar, con el Elo y el contexto de la
+    partida (ritmo, tipo de evento, año, hora y títulos), y comprobar si
+    algún modelo mejora a la fórmula Elo.
+2.  [Tarea 2](#tarea2): comprobar si conocer la apertura (las cinco
+    primeras jugadas de cada bando) mejora esa predicción cuando ya se
+    conocen el Elo y el ritmo.
+3.  [Tarea 3](#tarea3): estimar el Elo medio de una partida a partir
+    únicamente de cómo se ha jugado.
+4.  [Agrupación de aperturas](#no-supervisado): agrupar las aperturas
+    solo por las casillas que ocupan en el tablero y comparar los grupos
+    con la clasificación ECO.
 
-| Término | Significado |
-|----------------------|--------------------------------------------------|
-| **Lichess** | Página web gratuita para jugar al ajedrez por Internet. Publica todas sus partidas en una base de datos abierta, de donde salen nuestros datos. |
-| **Partida puntuada** | Partida que cuenta para el *rating* (Elo) de los jugadores. |
-| **Blancas / Negras** | Los dos bandos de una partida. Las blancas mueven siempre primero. |
-| **Casilla** | Cada uno de los 64 cuadrados del tablero. Se nombra con una letra (columna, de *a* a *h*) y un número (fila, de *1* a *8*), por ejemplo `e4`. |
-| **Piezas** | Las fichas de cada jugador: rey, dama, torre, alfil, caballo y peón. Cada una se mueve de una forma diferente. |
-| **Jugada** | Un movimiento de las blancas seguido de la respuesta de las negras. "La jugada 1" son los primeros movimientos de ambos bandos. |
-| **Ply (media jugada)** | Un único movimiento de un solo jugador. Una jugada completa son 2 *plies* (uno de blancas y otro de negras). Sirve para medir cuánto dura una partida. |
-| **Captura** | Cuando una pieza ocupa la casilla de una pieza contraria, que se retira del tablero. |
-| **Jaque** | Ataque directo al rey contrario. El rival está obligado a defenderse. |
-| **Jaque mate** | Jaque del que el rey no puede escapar de ninguna manera. Termina la partida y gana quien lo da. |
-| **Abandono** | Cuando un jugador se rinde porque considera que su posición está perdida. Gana el rival. |
-| **Pérdida por tiempo** | Cuando a un jugador se le acaba el tiempo del reloj. Gana el rival. |
-| **Tablas** | Empate. Ningún jugador gana; cada uno recibe medio punto. |
-| **Puntuación** | Forma de contar el resultado: victoria = 1 punto, tablas = 0,5 puntos y derrota = 0 puntos. |
-| **Enroque** | Movimiento especial en el que el rey y una torre se mueven a la vez para proteger al rey. Se escribe `O-O` (enroque corto) u `O-O-O` (enroque largo). |
-| **Apertura** | Los primeros movimientos de una partida. Las secuencias más habituales tienen nombre propio (Defensa Siciliana, Defensa Francesa, Partida Italiana...). |
-| **Defensa** | Nombre que reciben las aperturas que se definen por la forma de responder de las negras (por ejemplo, la Defensa Siciliana). |
-| **Familia de apertura** | Grupo de aperturas con el mismo nombre principal. Por ejemplo, todas las variantes de la "Defensa Siciliana" forman una sola familia. |
-| **Código ECO** | Código de una letra y dos números (de `A00` a `E99`) que clasifica las aperturas en un catálogo estándar (*Encyclopaedia of Chess Openings*). La letra (A–E) indica el gran grupo al que pertenece. |
-| **Control de tiempo** | Tiempo del que dispone cada jugador. Se escribe como *base + incremento*: `180+2` significa 180 segundos (3 minutos) para toda la partida, más 2 segundos extra que se suman tras cada movimiento. |
-| **Incremento** | Segundos que se añaden al reloj de un jugador cada vez que mueve. |
-| **Modalidad (ritmo)** | Categoría de la partida según su duración estimada, que Lichess calcula como *base + 40 × incremento* segundos. |
-| **UltraBullet** | Modalidad más rápida: menos de 30 segundos de duración estimada por jugador. |
-| **Bullet** | Entre 30 segundos y 3 minutos. |
-| **Blitz** | Entre 3 y 8 minutos. |
-| **Rapid** | Entre 8 y 25 minutos. |
-| **Classical** | 25 minutos o más. |
-| **Correspondencia** | Modalidad en la que se dispone de días para cada movimiento. Se ha excluido del análisis. |
-| **Elo (rating)** | Número que mide la fuerza de un jugador: cuanto más alto, mejor juega. Sube al ganar y baja al perder. Como referencia, un principiante suele estar por debajo de 1200 y un jugador profesional por encima de 2400. |
-| **Elo medio** | Media del Elo de los dos jugadores de una partida. Indica el nivel de la partida. |
-| **Diferencia de Elo** | Elo de las blancas menos Elo de las negras. Si es positiva, las blancas son el jugador más fuerte. |
-| **Puntuación esperada** | Puntos que, según la fórmula Elo, debería obtener de media un jugador frente a un rival concreto. |
-| **Título / Titulado** | Distinciones oficiales para los mejores jugadores (Gran Maestro, Maestro Internacional...). |
-| **BOT** | Cuenta controlada por un programa de ordenador en lugar de por una persona. |
-| **Motor de ajedrez** | Programa que analiza posiciones y calcula qué bando va ganando y por cuánto. |
-| **Evaluación del motor** | Número que da el motor para indicar la ventaja: positivo si van mejor las blancas, negativo si van mejor las negras. |
-| **Torneo arena / suizo** | Dos formatos de torneo de Lichess. En los *arena* se juegan tantas partidas como se pueda durante un tiempo fijo; en los *suizos* cada jugador juega un número fijo de rondas contra rivales de puntuación similar. |
-| **Partida libre** | Partida jugada fuera de un torneo. |
-| **PGN** | Formato de texto estándar para guardar partidas de ajedrez: incluye datos de la partida y la lista de movimientos. |
-| **SAN (notación algebraica)** | Forma de escribir cada movimiento: letra de la pieza (`K` rey, `Q` dama, `R` torre, `B` alfil, `N` caballo; los peones no llevan letra) y casilla de destino. Por ejemplo, `Nf3` = caballo a f3 y `e4` = peón a e4. Una `x` indica captura, `+` jaque y `#` jaque mate. |
-| **1.e4, 1.d4...** | Primera jugada de las blancas. `1.e4` significa que en la jugada 1 las blancas mueven un peón a la casilla e4. |
-| **Mate del pastor** | Jaque mate muy rápido (en solo 4 jugadas) que suelen sufrir los principiantes. |
-| ***Data leakage* (fuga de información)** | Error de usar, para predecir algo, información que no estaría disponible en el momento de la predicción (por ejemplo, usar cómo terminó la partida para predecir quién la gana). |
-| **Mediana** | Valor que deja a la mitad de los datos por debajo y a la otra mitad por encima. |
-| **Intervalo de confianza del 95 %** | Rango de valores dentro del cual, con un 95 % de seguridad, está el valor real. Cuanto más estrecho, más fiable es la estimación. |
-| **Diagrama de caja (*boxplot*)** | Gráfico que resume una distribución: la caja contiene el 50 % central de los datos, la raya interior es la mediana y los puntos sueltos son valores atípicos. |
-| **Diagrama de violín** | Gráfico que muestra la forma de una distribución: cuanto más ancho es en un valor, más datos hay en ese valor. |
-| **Aprendizaje supervisado** | Entrenar un modelo con ejemplos de los que ya se conoce la respuesta (partidas de las que se sabe quién ganó) para que la prediga en casos nuevos. |
-| **Aprendizaje no supervisado** | Buscar estructura en los datos (por ejemplo, grupos de elementos parecidos) sin una respuesta conocida que predecir. |
-| **Variable objetivo / predictora** | La objetivo es la que se quiere predecir (por ejemplo, si ganan las blancas); las predictoras son las que usa el modelo para predecirla (Elo, modalidad, apertura...). |
-| **Clasificación / regresión** | Dos tipos de problema supervisado: en la clasificación se predice una categoría (aquí, "Si" / "No": clasificación binaria) y en la regresión un número (aquí, el Elo medio). |
-| **Entrenamiento / test** | Las dos partes en que se dividen los datos: con el entrenamiento se ajustan los modelos y el test se reserva para medir, al final, cómo funcionan con partidas que no han visto. |
-| **Validación cruzada** | Forma de evaluar un modelo usando solo el entrenamiento: se divide en *k* partes, se entrena con todas menos una y se evalúa en la que queda, rotando hasta usar cada parte una vez. |
-| **Hiperparámetro** | Ajuste de un modelo que no se aprende de los datos y hay que elegir (por ejemplo, el número de vecinos de k-NN). Se elige con validación cruzada. |
-| **Sobreajuste / infraajuste** | Un modelo sobreajustado memoriza el ruido del entrenamiento y falla con datos nuevos; uno infraajustado es demasiado simple para captar la relación. |
-| **Variables indicadoras (*one-hot*, *dummies*)** | Columnas 0/1 que sustituyen a una variable categórica, una por categoría, para que los modelos puedan usarla. |
-| **Accuracy** | Porcentaje de predicciones acertadas. |
-| **Sensibilidad / especificidad** | Porcentaje de partidas que ganan las blancas que el modelo detecta / porcentaje de partidas que no ganan las blancas que el modelo reconoce como tales. |
-| **Kappa** | Acierto del modelo corregido por el que se obtendría por azar: 0 = como el azar, 1 = perfecto. |
-| **Umbral de decisión** | Probabilidad a partir de la cual se predice que ganan las blancas (normalmente 0,5). |
-| **Curva ROC** | Gráfico de la sensibilidad frente a la tasa de falsos positivos para todos los umbrales de decisión posibles. |
-| **AUC** | Área bajo la curva ROC: probabilidad de que el modelo dé más probabilidad de ganar a una partida que ganan las blancas que a una que no. 0,5 = azar; 1 = perfecto. |
-| **RMSE y MAE** | Errores típicos de una regresión, en las mismas unidades que la variable (aquí, puntos de Elo). El RMSE (raíz del error cuadrático medio) penaliza más los errores grandes; el MAE es el error medio en valor absoluto. Cuanto más bajos, mejor. |
-| **R²** | Proporción de la variabilidad de la variable objetivo que explica un modelo de regresión, entre 0 (nada) y 1 (todo). |
-| ***Odds ratio*** | Cociente entre las probabilidades a favor (*odds*) de un suceso en dos situaciones: 1 = sin efecto; mayor que 1 = lo hace más probable. |
-| ***Bootstrap*** | Remuestrear los datos con reemplazamiento muchas veces para estimar la incertidumbre de un resultado, por ejemplo con un intervalo de confianza. |
-| **k-means** | Algoritmo que reparte los elementos en *k* grupos de forma que cada uno quede lo más cerca posible del centro de su grupo. |
-| **Silueta** | Medida, de −1 a 1, de lo bien agrupado que está cada elemento: cerca de 1, bien agrupado; cerca de 0, en la frontera entre dos grupos. |
-| **Clustering jerárquico / dendrograma** | Agrupación que une paso a paso los elementos más parecidos; el dendrograma es el árbol que muestra el orden de esas uniones. |
-| **PCA (componentes principales)** | Técnica que resume muchas variables en unas pocas combinaciones que conservan la mayor parte de la variación. Aquí se usa solo para dibujar las aperturas en dos dimensiones. |
+Para quien no juegue al ajedrez, el [anexo A](#anexo-ajedrez) resume las
+reglas básicas y el [glosario](#glosario) (anexo B) define los términos
+de ajedrez y de análisis de datos del informe.
 
-## Organización del código
+## Pipeline de análisis
 
-El informe no contiene el código de análisis: lo ejecuta desde los
-scripts y muestra cada bloque plegado justo antes de su resultado (se
-despliega con el botón *Show*).
-
-| Fichero | Contenido |
-|---------------------------|-------------------------------------------|
-| `config.R` | Librerías (incluidas caret, glmnet, ROCR y rattle), rutas, semilla, colores, tema de los gráficos y funciones auxiliares |
-| `funciones_ajedrez.R` | Funciones de parseo del PGN, `huella_casillas()` y el fondo de tablero para los gráficos |
-| `preprocesamiento.R` | Limpieza y transformación de los datos en bruto |
-| `analisis.R` | Análisis exploratorio y figuras 1–9 |
-| `supervisado_t1.R` | Aprendizaje supervisado, tarea 1 (¿quién gana, antes de jugar?) y figuras 10–11 |
-| `supervisado_t2.R` | Aprendizaje supervisado, tarea 2 (¿quién gana, tras la apertura?) y figuras 12–17 |
-| `supervisado_t3.R` | Aprendizaje supervisado, tarea 3 (¿qué nivel tienen los jugadores?) y figuras 18–20 |
-| `no_supervisado.R` | Aprendizaje no supervisado (agrupación de aperturas) y figuras 21–24 |
-
-Los modelos entrenados se guardan en `output/modelos/` y las tablas de
-resultados en `output/tablas/`. Entrenar todos los modelos lleva varios
-minutos, por lo que el informe reutiliza los modelos guardados si
-existen; para reentrenarlos basta con compilarlo con el parámetro
-`reentrenar: true`. Todo usa la semilla `r SEMILLA`, así que los
-resultados son reproducibles.
+El análisis sigue un pipeline en el que cada paso se apoya en el
+anterior. Partimos de 50 000 partidas de noviembre de cada año entre
+2013 y 2024, extraídas de la base de datos de Lichess. En el
+[preprocesamiento](#datos) eliminamos las partidas sin un resultado
+deportivo real (abandonadas, contra BOT, por correspondencia o de menos
+de 4 *plies*), recalculamos la modalidad con la regla de Lichess y
+derivamos del PGN variables nuevas, como la diferencia y la media de
+Elo, la familia de apertura, la duración o los enroques, separando lo
+que se sabe antes de jugar de lo que ocurre durante la partida para
+evitar fugas de información. El análisis exploratorio orienta después
+las hipótesis. Las tres tareas supervisadas comparten metodología:
+partición estratificada 80/20, validación cruzada de 5 particiones con
+caret (Kuhn, 2008) y comparación con modelos de referencia que no
+requieren entrenamiento (la fórmula Elo en las tareas 1 y 2 y la media
+del Elo en la 3); el conjunto de test solo se usa al final. Por último,
+agrupamos las aperturas con k-means a partir de su huella en el tablero
+y validamos los grupos con un clustering jerárquico de Ward (1963). Cada
+fase tiene su propio script de R, con semilla fija y modelos guardados,
+así que el informe es reproducible ([anexo C](#anexo-codigo)).
 
 # Datos {#datos}
 
@@ -647,6 +608,10 @@ resultado, **¿deja también huella en la forma de jugar?**
 
 ## Metodología común
 
+Los términos de evaluación que aparecen a partir de aquí (validación
+cruzada, AUC, sensibilidad, RMSE…) están definidos también en el
+[glosario](#glosario).
+
 Las tres tareas siguen la misma metodología. Los datos se dividen en
 un **80 % de entrenamiento y un 20 % de test** estratificados; el test
 se aparta hasta la evaluación final. Todos los modelos se entrenan con
@@ -769,7 +734,7 @@ Se usan dos referencias que no requieren entrenamiento:
 
 Se comparan dos modelos, uno lineal y otro no lineal:
 
-- **Red elástica** (`glmnet`): regresión logística penalizada. La
+- **Red elástica** (`glmnet`; Zou y Hastie, 2005): regresión logística penalizada. La
   penalización reduce los coeficientes hacia 0 para evitar el
   sobreajuste y está controlada por dos hiperparámetros: `lambda`
   (intensidad de la penalización) y `alpha` (tipo: 0 = *ridge*, que
@@ -895,6 +860,15 @@ con coeficientes despreciables confirma que no aportan información
   como única variable, y el resultado equivale a la fórmula Elo. El
   ritmo, el tipo de evento, el año, la hora y los títulos no aportan
   nada.
+- **Igualamos la fórmula Elo, pero no la superamos.** La red elástica
+  llega al mismo AUC que la fórmula
+  (`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "GLMNET"], 0.001)`
+  frente a
+  `r number(resultados_test_t1$auc[resultados_test_t1$modelo == "Fórmula Elo"], 0.001)`)
+  y el random forest se queda algo por debajo
+  (`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "RF"], 0.001)`).
+  Los modelos entrenados reproducen lo que la fórmula ya sabe, y la
+  complejidad que añaden no se traduce en más capacidad predictiva.
 - Esto justifica que la tarea 2 parta solo del Elo y la modalidad y se
   centre en medir qué añade la apertura.
 
@@ -1075,7 +1049,7 @@ ruido de unas pocas partidas y con muchos se suaviza.
 
 #### Random forest
 
-Un random forest promedia muchos árboles (aquí 200), cada uno entrenado
+Un random forest (Breiman, 2001) promedia muchos árboles (aquí 200), cada uno entrenado
 con una muestra *bootstrap* de las partidas y eligiendo en cada
 división entre solo `mtry` variables al azar. Al promediar árboles
 distintos se reduce la varianza de un árbol individual. Se ajusta
@@ -1238,7 +1212,7 @@ Para responder a la pregunta se compara, **sobre las mismas partidas
 de test**, la regresión logística con apertura frente a la misma
 logística sin ella y frente a la fórmula Elo. Las diferencias de AUC son
 pequeñas, así que cada una se acompaña de un **intervalo de confianza
-del 95 % por *bootstrap***: se remuestrea el test con reemplazamiento
+del 95 % por *bootstrap*** (Efron y Tibshirani, 1993): se remuestrea el test con reemplazamiento
 500 veces, se recalcula la diferencia de AUC en cada remuestra y se
 toman los percentiles 2,5 % y 97,5 %. Si el intervalo no
 contiene el 0, la diferencia es estadísticamente significativa.
@@ -1322,10 +1296,15 @@ distingue de la de referencia.
 - Algunas aperturas (Escocesa, Ruy López) sí favorecen ligeramente a
   las blancas, pero su efecto equivale a unas decenas de puntos de Elo
   y afecta a muy pocas partidas, así que no mejora la predicción.
-- El mejor modelo es el más sencillo, la **regresión logística**, que
-  iguala a la fórmula Elo. Árboles, random forest y k-NN no aportan
-  nada porque la relación entre el Elo y el resultado es suave y
-  monótona. Entre los árboles, Gini y ganancia de información dan el
+- **Igualamos la fórmula Elo, pero no la superamos.** El mejor modelo
+  es el más sencillo, la regresión logística, con un AUC de
+  `r auc_test("Regresión logística")` frente a `r auc_test("Fórmula Elo")`
+  de la fórmula, una diferencia que no es significativa. La complejidad
+  que añaden los demás modelos no la supera: árboles, random forest y
+  k-NN quedan por debajo (AUC entre `r auc_test("k-NN")` y
+  `r auc_test("Árbol (ganancia de información)")`), porque la relación
+  entre el Elo y el resultado es suave y monótona y su flexibilidad no
+  tiene nada que captar. Entre los árboles, Gini y ganancia de información dan el
   mismo resultado: lo que importa es la poda.
 - Se ha seguido el principio de usar el modelo más simple que responde
   a la pregunta: variables adicionales (huella en el tablero, rasgos de
@@ -1827,7 +1806,7 @@ porque dos dimensiones solo recogen una parte de la información.
 
 Para comprobar que los grupos no son un artefacto de k-means se repite
 la agrupación con otro método sobre las mismas distancias: un
-**clustering jerárquico aglomerativo con el criterio de Ward**. Empieza
+**clustering jerárquico aglomerativo con el criterio de Ward** (Ward, 1963). Empieza
 con cada apertura en su propio grupo y en cada paso une los dos grupos
 cuya fusión aumenta menos la varianza dentro de los grupos, hasta
 formar uno solo. El resultado es un **dendrograma**, que se corta en
@@ -1878,8 +1857,9 @@ la Siciliana.
 la apertura (tarea 2) se puede predecir si ganan las blancas con un
 AUC ≈ 0,65 y una accuracy ≈ 60 %, pero toda la capacidad predictiva
 procede de la diferencia de Elo: los mejores modelos igualan a la
-fórmula Elo y ni el contexto de la partida ni la apertura la mejoran de
-forma significativa. Algunas aperturas tienen un efecto real pero
+fórmula Elo, la complejidad que añaden los modelos más flexibles no
+consigue superarla y ni el contexto de la partida ni la apertura la
+mejoran de forma significativa. Algunas aperturas tienen un efecto real pero
 pequeño. En el ajedrez online amateur la partida no se decide ni en el
 contexto ni en la apertura. Al revés, la forma de jugar sí delata el
 nivel (tarea 3): la duración de la partida, el estilo de juego
@@ -1920,3 +1900,258 @@ nada al Elo para predecir quién gana.
 - Modelar las tres clases (victoria blanca, tablas, victoria negra) o
   estudiar la pregunta en niveles altos de Elo, donde la preparación de
   aperturas pesa más.
+
+# Uso de inteligencia artificial {#uso-ia}
+
+Durante el trabajo hemos usado Claude (Anthropic), a través de Claude
+Code, como asistente. Lo empleamos para:
+
+-   Reorganizar el código en un script por fase y unificar el informe
+    en un único documento R Markdown que ejecuta esos scripts.
+-   Revisar la redacción y proponer la estructura de esta versión del
+    informe: resumen ejecutivo, introducción, anexos y bibliografía.
+-   Diseñar la presentación de la defensa a partir del informe y de la
+    rúbrica de evaluación.
+
+Algunas de las instrucciones que le dimos fueron:
+
+> «Ajusta la introducción para no tener más de 1000 palabras, pero
+> presentando en detalle los antecedentes del problema, la motivación y
+> el objetivo del estudio.»
+
+> «Teniendo este material, crea una presentación estética y simple que
+> cubra los contenidos y las puntuaciones de la rúbrica.»
+
+Las preguntas de investigación, la elección de modelos y la
+interpretación de los resultados son nuestras. Todo el código se ha
+ejecutado y revisado en R, las cifras del texto se calculan con código
+en línea a partir de los resultados (no se copian a mano) y hemos
+comprobado las referencias bibliográficas. El contenido del informe es
+responsabilidad del equipo.
+
+# Bibliografía {#bibliografia}
+
+**Datos y antecedentes**
+
+-   Elo, A. E. (1978). *The rating of chessplayers, past and present*.
+    Arco.
+-   Glickman, M. E. (1999). Parameter estimation in large dynamic paired
+    comparison experiments. *Journal of the Royal Statistical Society:
+    Series C (Applied Statistics)*, 48(3), 377–394.
+    <https://doi.org/10.1111/1467-9876.00159>
+-   Lichess (s. f.). *Lichess open database*. Recuperado de
+    <https://database.lichess.org/>. Versión utilizada:
+    <https://huggingface.co/datasets/Lichess/standard-chess-games>
+-   Matanović, A. (Ed.). (1974). *Encyclopaedia of chess openings*.
+    Šahovski Informator.
+-   McIlroy-Young, R., Sen, S., Kleinberg, J. y Anderson, A. (2020).
+    Aligning superhuman AI with human behavior: Chess as a model system.
+    En *Proceedings of the 26th ACM SIGKDD International Conference on
+    Knowledge Discovery & Data Mining* (pp. 1677–1687).
+    <https://doi.org/10.1145/3394486.3403219>
+-   Regan, K. W. y Haworth, G. M. (2011). Intrinsic chess ratings. En
+    *Proceedings of the Twenty-Fifth AAAI Conference on Artificial
+    Intelligence* (pp. 834–839). AAAI Press.
+
+**Métodos**
+
+-   Breiman, L. (2001). Random forests. *Machine Learning*, 45(1), 5–32.
+    <https://doi.org/10.1023/A:1010933404324>
+-   Efron, B. y Tibshirani, R. J. (1993). *An introduction to the
+    bootstrap*. Chapman & Hall.
+-   Hartigan, J. A. y Wong, M. A. (1979). Algorithm AS 136: A k-means
+    clustering algorithm. *Journal of the Royal Statistical Society:
+    Series C (Applied Statistics)*, 28(1), 100–108.
+    <https://doi.org/10.2307/2346830>
+-   James, G., Witten, D., Hastie, T. y Tibshirani, R. (2021). *An
+    introduction to statistical learning with applications in R* (2.ª
+    ed.). Springer.
+-   Rousseeuw, P. J. (1987). Silhouettes: A graphical aid to the
+    interpretation and validation of cluster analysis. *Journal of
+    Computational and Applied Mathematics*, 20, 53–65.
+    <https://doi.org/10.1016/0377-0427(87)90125-7>
+-   Ward, J. H. (1963). Hierarchical grouping to optimize an objective
+    function. *Journal of the American Statistical Association*,
+    58(301), 236–244. <https://doi.org/10.1080/01621459.1963.10500845>
+-   Zou, H. y Hastie, T. (2005). Regularization and variable selection
+    via the elastic net. *Journal of the Royal Statistical Society:
+    Series B (Statistical Methodology)*, 67(2), 301–320.
+    <https://doi.org/10.1111/j.1467-9868.2005.00503.x>
+
+**Software**
+
+-   Friedman, J., Hastie, T. y Tibshirani, R. (2010). Regularization
+    paths for generalized linear models via coordinate descent.
+    *Journal of Statistical Software*, 33(1), 1–22.
+    <https://doi.org/10.18637/jss.v033.i01>
+-   Kuhn, M. (2008). Building predictive models in R using the caret
+    package. *Journal of Statistical Software*, 28(5), 1–26.
+    <https://doi.org/10.18637/jss.v028.i05>
+-   Liaw, A. y Wiener, M. (2002). Classification and regression by
+    randomForest. *R News*, 2(3), 18–22.
+-   Maechler, M., Rousseeuw, P., Struyf, A., Hubert, M. y Hornik, K.
+    (2026). *cluster: Cluster analysis basics and extensions* (versión
+    `r packageVersion("cluster")`). <https://CRAN.R-project.org/package=cluster>
+-   R Core Team (2026). *R: A language and environment for statistical
+    computing* (versión `r getRversion()`). R Foundation for Statistical
+    Computing. <https://www.R-project.org/>
+-   Sing, T., Sander, O., Beerenwinkel, N. y Lengauer, T. (2005). ROCR:
+    Visualizing classifier performance in R. *Bioinformatics*, 21(20),
+    3940–3941. <https://doi.org/10.1093/bioinformatics/bti623>
+-   Therneau, T. y Atkinson, B. (2026). *rpart: Recursive partitioning
+    and regression trees* (versión `r packageVersion("rpart")`).
+    <https://CRAN.R-project.org/package=rpart>
+-   Wickham, H., Averick, M., Bryan, J., Chang, W., McGowan, L. D.,
+    François, R. et al. (2019). Welcome to the tidyverse. *Journal of
+    Open Source Software*, 4(43), 1686.
+    <https://doi.org/10.21105/joss.01686>
+-   Williams, G. J. (2011). *Data mining with Rattle and R: The art of
+    excavating data for knowledge discovery*. Springer.
+-   Wright, M. N. y Ziegler, A. (2017). ranger: A fast implementation of
+    random forests for high dimensional data in C++ and R. *Journal of
+    Statistical Software*, 77(1), 1–17.
+    <https://doi.org/10.18637/jss.v077.i01>
+-   Xie, Y. (2026). *knitr: A general-purpose package for dynamic report
+    generation in R* (versión `r packageVersion("knitr")`).
+    <https://yihui.org/knitr/>
+
+# Anexos {-}
+
+## A. El ajedrez en pocas palabras {#anexo-ajedrez .unnumbered}
+
+El ajedrez es un juego de mesa para **dos jugadores**. Uno lleva las
+piezas de color claro, llamadas **blancas**, y el otro las de color
+oscuro, llamadas **negras**. Siempre empiezan moviendo las blancas y
+después se alternan los turnos: un movimiento de blancas, uno de negras,
+y así sucesivamente.
+
+Se juega sobre un **tablero** de 8 × 8 = 64 cuadrados llamados
+**casillas**. Para poder nombrar cada casilla, las columnas se nombran
+con letras de la **a** a la **h** (de izquierda a derecha, vistas desde
+el lado de las blancas) y las filas con números del **1** al **8** (las
+blancas empiezan en las filas 1 y 2, y las negras en las filas 7 y 8).
+Así, `e4` es la casilla de la columna *e* y la fila *4*, igual que en el
+juego de "hundir la flota".
+
+Cada jugador empieza con 16 piezas: 1 **rey**, 1 **dama** (o reina), 2
+**torres**, 2 **alfiles**, 2 **caballos** y 8 **peones**. Cada tipo de
+pieza se mueve de una forma distinta. El objetivo del juego es atacar al
+rey contrario de forma que no pueda escapar: eso se llama **jaque
+mate** y gana la partida quien lo consigue.
+
+Una partida puede terminar de varias formas:
+
+-   **Gana un jugador** porque da **jaque mate**, porque el rival se rinde
+    (**abandono**) o porque al rival se le acaba el tiempo del reloj
+    (**pérdida por tiempo**).
+-   **Empate**, que en ajedrez se llama **tablas**: ninguno de los dos
+    gana, por ejemplo porque lo acuerdan o porque ya no es posible dar
+    jaque mate.
+
+En las partidas online cada jugador tiene un **reloj** con un
+tiempo limitado para toda la partida. Según cuánto tiempo haya, las
+partidas se clasifican en distintas **modalidades** (de las más rápidas,
+de menos de un minuto, a las más lentas, de más de media hora).
+
+## B. Glosario de términos {#glosario .unnumbered}
+
+La siguiente tabla recoge todos los términos de ajedrez y de análisis de
+datos que aparecen en el informe. Se puede volver a ella en cualquier
+momento.
+
+| Término | Significado |
+|----------------------|--------------------------------------------------|
+| **Lichess** | Página web gratuita para jugar al ajedrez por Internet. Publica todas sus partidas en una base de datos abierta, de donde salen nuestros datos. |
+| **Partida puntuada** | Partida que cuenta para el *rating* (Elo) de los jugadores. |
+| **Blancas / Negras** | Los dos bandos de una partida. Las blancas mueven siempre primero. |
+| **Casilla** | Cada uno de los 64 cuadrados del tablero. Se nombra con una letra (columna, de *a* a *h*) y un número (fila, de *1* a *8*), por ejemplo `e4`. |
+| **Piezas** | Las fichas de cada jugador: rey, dama, torre, alfil, caballo y peón. Cada una se mueve de una forma diferente. |
+| **Jugada** | Un movimiento de las blancas seguido de la respuesta de las negras. "La jugada 1" son los primeros movimientos de ambos bandos. |
+| **Ply (media jugada)** | Un único movimiento de un solo jugador. Una jugada completa son 2 *plies* (uno de blancas y otro de negras). Sirve para medir cuánto dura una partida. |
+| **Captura** | Cuando una pieza ocupa la casilla de una pieza contraria, que se retira del tablero. |
+| **Jaque** | Ataque directo al rey contrario. El rival está obligado a defenderse. |
+| **Jaque mate** | Jaque del que el rey no puede escapar de ninguna manera. Termina la partida y gana quien lo da. |
+| **Abandono** | Cuando un jugador se rinde porque considera que su posición está perdida. Gana el rival. |
+| **Pérdida por tiempo** | Cuando a un jugador se le acaba el tiempo del reloj. Gana el rival. |
+| **Tablas** | Empate. Ningún jugador gana; cada uno recibe medio punto. |
+| **Puntuación** | Forma de contar el resultado: victoria = 1 punto, tablas = 0,5 puntos y derrota = 0 puntos. |
+| **Enroque** | Movimiento especial en el que el rey y una torre se mueven a la vez para proteger al rey. Se escribe `O-O` (enroque corto) u `O-O-O` (enroque largo). |
+| **Apertura** | Los primeros movimientos de una partida. Las secuencias más habituales tienen nombre propio (Defensa Siciliana, Defensa Francesa, Partida Italiana...). |
+| **Defensa** | Nombre que reciben las aperturas que se definen por la forma de responder de las negras (por ejemplo, la Defensa Siciliana). |
+| **Familia de apertura** | Grupo de aperturas con el mismo nombre principal. Por ejemplo, todas las variantes de la "Defensa Siciliana" forman una sola familia. |
+| **Código ECO** | Código de una letra y dos números (de `A00` a `E99`) que clasifica las aperturas en un catálogo estándar (*Encyclopaedia of Chess Openings*). La letra (A–E) indica el gran grupo al que pertenece. |
+| **Control de tiempo** | Tiempo del que dispone cada jugador. Se escribe como *base + incremento*: `180+2` significa 180 segundos (3 minutos) para toda la partida, más 2 segundos extra que se suman tras cada movimiento. |
+| **Incremento** | Segundos que se añaden al reloj de un jugador cada vez que mueve. |
+| **Modalidad (ritmo)** | Categoría de la partida según su duración estimada, que Lichess calcula como *base + 40 × incremento* segundos. |
+| **UltraBullet** | Modalidad más rápida: menos de 30 segundos de duración estimada por jugador. |
+| **Bullet** | Entre 30 segundos y 3 minutos. |
+| **Blitz** | Entre 3 y 8 minutos. |
+| **Rapid** | Entre 8 y 25 minutos. |
+| **Classical** | 25 minutos o más. |
+| **Correspondencia** | Modalidad en la que se dispone de días para cada movimiento. Se ha excluido del análisis. |
+| **Elo (rating)** | Número que mide la fuerza de un jugador: cuanto más alto, mejor juega. Sube al ganar y baja al perder. Como referencia, un principiante suele estar por debajo de 1200 y un jugador profesional por encima de 2400. |
+| **Elo medio** | Media del Elo de los dos jugadores de una partida. Indica el nivel de la partida. |
+| **Diferencia de Elo** | Elo de las blancas menos Elo de las negras. Si es positiva, las blancas son el jugador más fuerte. |
+| **Puntuación esperada** | Puntos que, según la fórmula Elo, debería obtener de media un jugador frente a un rival concreto. |
+| **Título / Titulado** | Distinciones oficiales para los mejores jugadores (Gran Maestro, Maestro Internacional...). |
+| **BOT** | Cuenta controlada por un programa de ordenador en lugar de por una persona. |
+| **Motor de ajedrez** | Programa que analiza posiciones y calcula qué bando va ganando y por cuánto. |
+| **Evaluación del motor** | Número que da el motor para indicar la ventaja: positivo si van mejor las blancas, negativo si van mejor las negras. |
+| **Torneo arena / suizo** | Dos formatos de torneo de Lichess. En los *arena* se juegan tantas partidas como se pueda durante un tiempo fijo; en los *suizos* cada jugador juega un número fijo de rondas contra rivales de puntuación similar. |
+| **Partida libre** | Partida jugada fuera de un torneo. |
+| **PGN** | Formato de texto estándar para guardar partidas de ajedrez: incluye datos de la partida y la lista de movimientos. |
+| **SAN (notación algebraica)** | Forma de escribir cada movimiento: letra de la pieza (`K` rey, `Q` dama, `R` torre, `B` alfil, `N` caballo; los peones no llevan letra) y casilla de destino. Por ejemplo, `Nf3` = caballo a f3 y `e4` = peón a e4. Una `x` indica captura, `+` jaque y `#` jaque mate. |
+| **1.e4, 1.d4...** | Primera jugada de las blancas. `1.e4` significa que en la jugada 1 las blancas mueven un peón a la casilla e4. |
+| **Mate del pastor** | Jaque mate muy rápido (en solo 4 jugadas) que suelen sufrir los principiantes. |
+| ***Data leakage* (fuga de información)** | Error de usar, para predecir algo, información que no estaría disponible en el momento de la predicción (por ejemplo, usar cómo terminó la partida para predecir quién la gana). |
+| **Mediana** | Valor que deja a la mitad de los datos por debajo y a la otra mitad por encima. |
+| **Intervalo de confianza del 95 %** | Rango de valores dentro del cual, con un 95 % de seguridad, está el valor real. Cuanto más estrecho, más fiable es la estimación. |
+| **Diagrama de caja (*boxplot*)** | Gráfico que resume una distribución: la caja contiene el 50 % central de los datos, la raya interior es la mediana y los puntos sueltos son valores atípicos. |
+| **Diagrama de violín** | Gráfico que muestra la forma de una distribución: cuanto más ancho es en un valor, más datos hay en ese valor. |
+| **Aprendizaje supervisado** | Entrenar un modelo con ejemplos de los que ya se conoce la respuesta (partidas de las que se sabe quién ganó) para que la prediga en casos nuevos. |
+| **Aprendizaje no supervisado** | Buscar estructura en los datos (por ejemplo, grupos de elementos parecidos) sin una respuesta conocida que predecir. |
+| **Variable objetivo / predictora** | La objetivo es la que se quiere predecir (por ejemplo, si ganan las blancas); las predictoras son las que usa el modelo para predecirla (Elo, modalidad, apertura...). |
+| **Clasificación / regresión** | Dos tipos de problema supervisado: en la clasificación se predice una categoría (aquí, "Si" / "No": clasificación binaria) y en la regresión un número (aquí, el Elo medio). |
+| **Entrenamiento / test** | Las dos partes en que se dividen los datos: con el entrenamiento se ajustan los modelos y el test se reserva para medir, al final, cómo funcionan con partidas que no han visto. |
+| **Validación cruzada** | Forma de evaluar un modelo usando solo el entrenamiento: se divide en *k* partes, se entrena con todas menos una y se evalúa en la que queda, rotando hasta usar cada parte una vez. |
+| **Hiperparámetro** | Ajuste de un modelo que no se aprende de los datos y hay que elegir (por ejemplo, el número de vecinos de k-NN). Se elige con validación cruzada. |
+| **Sobreajuste / infraajuste** | Un modelo sobreajustado memoriza el ruido del entrenamiento y falla con datos nuevos; uno infraajustado es demasiado simple para captar la relación. |
+| **Variables indicadoras (*one-hot*, *dummies*)** | Columnas 0/1 que sustituyen a una variable categórica, una por categoría, para que los modelos puedan usarla. |
+| **Accuracy** | Porcentaje de predicciones acertadas. |
+| **Sensibilidad / especificidad** | Porcentaje de partidas que ganan las blancas que el modelo detecta / porcentaje de partidas que no ganan las blancas que el modelo reconoce como tales. |
+| **Kappa** | Acierto del modelo corregido por el que se obtendría por azar: 0 = como el azar, 1 = perfecto. |
+| **Umbral de decisión** | Probabilidad a partir de la cual se predice que ganan las blancas (normalmente 0,5). |
+| **Curva ROC** | Gráfico de la sensibilidad frente a la tasa de falsos positivos para todos los umbrales de decisión posibles. |
+| **AUC** | Área bajo la curva ROC: probabilidad de que el modelo dé más probabilidad de ganar a una partida que ganan las blancas que a una que no. 0,5 = azar; 1 = perfecto. |
+| **RMSE y MAE** | Errores típicos de una regresión, en las mismas unidades que la variable (aquí, puntos de Elo). El RMSE (raíz del error cuadrático medio) penaliza más los errores grandes; el MAE es el error medio en valor absoluto. Cuanto más bajos, mejor. |
+| **R²** | Proporción de la variabilidad de la variable objetivo que explica un modelo de regresión, entre 0 (nada) y 1 (todo). |
+| ***Odds ratio*** | Cociente entre las probabilidades a favor (*odds*) de un suceso en dos situaciones: 1 = sin efecto; mayor que 1 = lo hace más probable. |
+| ***Bootstrap*** | Remuestrear los datos con reemplazamiento muchas veces para estimar la incertidumbre de un resultado, por ejemplo con un intervalo de confianza. |
+| **k-means** | Algoritmo que reparte los elementos en *k* grupos de forma que cada uno quede lo más cerca posible del centro de su grupo. |
+| **Silueta** | Medida, de −1 a 1, de lo bien agrupado que está cada elemento: cerca de 1, bien agrupado; cerca de 0, en la frontera entre dos grupos. |
+| **Clustering jerárquico / dendrograma** | Agrupación que une paso a paso los elementos más parecidos; el dendrograma es el árbol que muestra el orden de esas uniones. |
+| **PCA (componentes principales)** | Técnica que resume muchas variables en unas pocas combinaciones que conservan la mayor parte de la variación. Aquí se usa solo para dibujar las aperturas en dos dimensiones. |
+
+## C. Organización del código {#anexo-codigo .unnumbered}
+
+El informe no contiene el código de análisis: lo ejecuta desde los
+scripts y muestra cada bloque plegado justo antes de su resultado (se
+despliega con el botón *Show*).
+
+| Fichero | Contenido |
+|---------------------------|-------------------------------------------|
+| `config.R` | Librerías (incluidas caret, glmnet, ROCR y rattle), rutas, semilla, colores, tema de los gráficos y funciones auxiliares |
+| `funciones_ajedrez.R` | Funciones de parseo del PGN, `huella_casillas()` y el fondo de tablero para los gráficos |
+| `preprocesamiento.R` | Limpieza y transformación de los datos en bruto |
+| `analisis.R` | Análisis exploratorio y figuras 1–9 |
+| `supervisado_t1.R` | Aprendizaje supervisado, tarea 1 (¿quién gana, antes de jugar?) y figuras 10–11 |
+| `supervisado_t2.R` | Aprendizaje supervisado, tarea 2 (¿quién gana, tras la apertura?) y figuras 12–17 |
+| `supervisado_t3.R` | Aprendizaje supervisado, tarea 3 (¿qué nivel tienen los jugadores?) y figuras 18–20 |
+| `no_supervisado.R` | Aprendizaje no supervisado (agrupación de aperturas) y figuras 21–24 |
+
+Los modelos entrenados se guardan en `output/modelos/` y las tablas de
+resultados en `output/tablas/`. Entrenar todos los modelos lleva varios
+minutos, por lo que el informe reutiliza los modelos guardados si
+existen; para reentrenarlos basta con compilarlo con el parámetro
+`reentrenar: true`. Todo usa la semilla `r SEMILLA`, así que los
+resultados son reproducibles.
