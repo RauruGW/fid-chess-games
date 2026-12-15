@@ -1,5 +1,5 @@
 ---
-title: "Análisis de partidas online de ajedrez amateur"
+title: "Análisis de partidas online de ajedrez amateur: gana el Elo, no la apertura"
 subtitle: "Equipo 7"
 author: "Aarón Jesús Acuña Bellido, Javier Arellano López, Raúl Calero Capote"
 date: "`r format(Sys.Date(), '%d/%m/%Y')`"
@@ -1853,53 +1853,56 @@ la Siciliana.
 
 # Conclusiones generales {#conclusiones}
 
-**Aprendizaje supervisado.** Tanto antes de jugar (tarea 1) como tras
-la apertura (tarea 2) se puede predecir si ganan las blancas con un
-AUC ≈ 0,65 y una accuracy ≈ 60 %, pero toda la capacidad predictiva
-procede de la diferencia de Elo: los mejores modelos igualan a la
-fórmula Elo, la complejidad que añaden los modelos más flexibles no
-consigue superarla y ni el contexto de la partida ni la apertura la
-mejoran de forma significativa. Algunas aperturas tienen un efecto real pero
-pequeño. En el ajedrez online amateur la partida no se decide ni en el
-contexto ni en la apertura. Al revés, la forma de jugar sí delata el
-nivel (tarea 3): la duración de la partida, el estilo de juego
-(capturas, jaques, movimientos de dama y de peón) y el ritmo elegido
-permiten estimar el Elo medio mejor que sin modelo, aunque con un error
-grande (≈ `r number(met_test_t3("Random forest"), 1)` puntos).
+Respondemos a las dos preguntas del resumen siguiendo los cuatro
+objetivos de la introducción.
 
-**Aprendizaje no supervisado.** Las casillas que ocupa cada bando en
-sus 5 primeras jugadas bastan para agrupar las `r nrow(X)` familias de
-aperturas más jugadas en `r K` grupos con un significado ajedrecístico
-claro (c5, d5 contra e4, fianchetto de rey, Gambito de Dama, partidas
-abiertas…), confirmados por dos métodos distintos (k-means y
-jerárquico, `r percent(pct_acuerdo, 1)` de acuerdo). Estos grupos no
-coinciden con la clasificación ECO ni con la primera jugada: reflejan
-la **estructura** de la apertura.
+**Objetivo 1: antes de jugar.** Se puede predecir si ganan las blancas
+con un AUC de
+`r number(resultados_test_t1$auc[resultados_test_t1$modelo == "GLMNET"], 0.001)`
+y una accuracy del
+`r percent(resultados_test_t1$accuracy[resultados_test_t1$modelo == "GLMNET"], 1)`,
+pero solo gracias a la diferencia de Elo. El contexto de la partida no
+aporta nada: la red elástica se queda en la práctica con una única
+variable.
 
-**Relación entre ambas partes.** Los grupos de aperturas difieren en el
-nivel de los jugadores que las eligen y en el rendimiento de las
-blancas. Eso explica por qué la apertura parecía relevante en el
-análisis exploratorio pero no aporta nada al modelo una vez se conoce
-el Elo: buena parte de la diferencia entre aperturas es en realidad una
-diferencia entre los jugadores que las juegan. Es la misma idea que
-confirma la tarea 3: el nivel condiciona cómo se juega, y por eso lo que
-pasa en el tablero contiene información sobre el Elo, pero no añade
-nada al Elo para predecir quién gana.
+**Objetivo 2: tras la apertura.** Conocer la apertura no mejora la
+predicción. La diferencia de AUC con y sin ella es de
+`r number(aporte$diferencia[1], 0.0001)` y su intervalo de confianza
+contiene el cero. Algunas aperturas, como la Escocesa, tienen un efecto
+real, pero equivale a unos
+`r round(log(efecto_aperturas$or[efecto_aperturas$apertura == "Scotch Game"]) / abs(coefs_glm["elo_diff", "Estimate"]))`
+puntos de Elo y afecta a muy pocas partidas. En las dos tareas
+igualamos la fórmula Elo, pero no la superamos: los modelos más
+flexibles no tienen nada que captar en una relación suave y monótona.
 
-**Posibles mejoras:**
+**Objetivo 3: el nivel en el tablero.** La relación inversa sí existe.
+A partir de la partida, un random forest estima el Elo medio con un
+error de `r number(met_test_t3("Random forest"), 1)` puntos, frente a
+`r number(met_test_t3("Media del entrenamiento"), 1)` sin modelo
+(R² = `r number(met_test_t3("Random forest", "Rsquared"), 0.01)`). Aquí
+la complejidad sí compensa, porque el nivel se reparte entre muchas
+variables, aunque la estimación solo separa niveles bajos de altos.
 
-- Usar el grupo de apertura obtenido por clustering en lugar de la
-  familia de apertura en el modelo supervisado.
-- En la tarea 3, añadir más información de las jugadas (la huella de la
-  apertura en el tablero, la evaluación del motor) y agrupar las
-  partidas por jugador, para que un mismo jugador no aparezca a la vez
-  en entrenamiento y en test.
-- Evaluar la posición con un motor de ajedrez tras el ply 10 (solo un
-  ≈ 9 % de las partidas trae la evaluación de Lichess) para medir la
-  ventaja real obtenida en la apertura.
-- Modelar las tres clases (victoria blanca, tablas, victoria negra) o
-  estudiar la pregunta en niveles altos de Elo, donde la preparación de
-  aperturas pesa más.
+**Objetivo 4: agrupación de aperturas.** Las casillas ocupadas en las
+cinco primeras jugadas bastan para formar `r K` grupos con sentido
+ajedrecístico, que un clustering jerárquico confirma en un
+`r percent(pct_acuerdo, 1)` de los casos. No coinciden con la
+clasificación ECO: reflejan la estructura de la apertura, no su nombre.
+
+**Respuesta a la pregunta general.** En el ajedrez online aficionado
+suele ganar el más fuerte. Los grupos de aperturas difieren en el nivel
+de quienes las eligen, y por eso la apertura parecía importar en el
+análisis exploratorio; una vez conocido el Elo, no añade nada. La tarea
+3 lo confirma: el nivel condiciona cómo se juega, así
+que el tablero contiene información sobre el Elo, pero no información
+nueva para predecir quién gana.
+
+**Limitaciones y siguientes pasos.** Un mismo jugador puede aparecer en
+entrenamiento y en test, las tablas cuentan como «no ganan las blancas»
+y la muestra es de ajedrez aficionado. Proponemos
+separar las particiones por jugador, modelar las tres clases, usar los
+grupos de aperturas como variable supervisada y repetir el estudio en
+niveles altos, donde la preparación pesa más.
 
 # Uso de inteligencia artificial {#uso-ia}
 
