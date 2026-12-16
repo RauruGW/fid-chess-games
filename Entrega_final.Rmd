@@ -641,7 +641,7 @@ aciertos), el **kappa** (acierto corregido por el que se obtendría por
 azar) y la sensibilidad y especificidad con umbral 0,5.
 
 En el test, las curvas ROC, el AUC y la accuracy para cada umbral se
-calculan con el paquete **ROCR**, el mismo que se usó en las prácticas.
+calculan con el paquete **ROCR**.
 
 **Métrica de la tarea de regresión (3): RMSE.** Es el error típico de
 la predicción en puntos de Elo; se acompaña del MAE y el R² (ver la
@@ -692,8 +692,7 @@ que no hace falta imputar.
 ### Partición y preprocesamiento
 
 Los datos se dividen en un **80 % de
-entrenamiento y un 20 % de test**, de forma estratificada, igual que
-en la tarea 2.
+entrenamiento y un 20 % de test**, de forma estratificada.
 
 El preprocesamiento se ajusta **solo con el entrenamiento** y después
 se aplica igual al test:
@@ -1924,6 +1923,16 @@ Algunas de las instrucciones que le dimos fueron:
 
 > «Teniendo este material, crea una presentación estética y simple que
 > cubra los contenidos y las puntuaciones de la rúbrica.»
+
+> «Dada la siguiente pregunta de investigación, y tomando como entrada el
+> siguiente conjunto de datos, ayúdame a generar el código necesario para
+> realizar el preprocesamiento de los datos y dejarlos lo más limpios posibles
+> para realizar un buen análisis exploratorio»
+
+Al revisar el código que generó con este último prompt, nos dimos cuenta
+de que en los datos limpios había columnas repetidas y otras
+redundantes. Por ello lo corregimos y eliminamos esa información extra
+del resultado final.
 
 Las preguntas de investigación, la elección de modelos y la
 interpretación de los resultados son nuestras. Todo el código se ha

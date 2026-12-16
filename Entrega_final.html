@@ -1589,7 +1589,7 @@ amateur: gana el Elo, no la apertura</h1>
 <h3 class="subtitle">Equipo 7</h3>
 <h4 class="author">Aarón Jesús Acuña Bellido, Javier Arellano López,
 Raúl Calero Capote</h4>
-<h4 class="date">15/12/2026</h4>
+<h4 class="date">16/12/2026</h4>
 
 </div>
 
@@ -3038,8 +3038,7 @@ y evalúa la calidad de las probabilidades. Además se informa de la
 (acierto corregido por el que se obtendría por azar) y la sensibilidad y
 especificidad con umbral 0,5.</p>
 <p>En el test, las curvas ROC, el AUC y la accuracy para cada umbral se
-calculan con el paquete <strong>ROCR</strong>, el mismo que se usó en
-las prácticas.</p>
+calculan con el paquete <strong>ROCR</strong>.</p>
 <p><strong>Métrica de la tarea de regresión (3): RMSE.</strong> Es el
 error típico de la predicción en puntos de Elo; se acompaña del MAE y el
 R² (ver la <a href="#tarea3">tarea 3</a>).</p>
@@ -3167,7 +3166,7 @@ count(datos_t1, gana_blancas) |&gt; mutate(pct = n / sum(n))   # clases equilibr
 <h3><span class="header-section-number">3.2.2</span> Partición y
 preprocesamiento</h3>
 <p>Los datos se dividen en un <strong>80 % de entrenamiento y un 20 % de
-test</strong>, de forma estratificada, igual que en la tarea 2.</p>
+test</strong>, de forma estratificada.</p>
 <p>El preprocesamiento se ajusta <strong>solo con el
 entrenamiento</strong> y después se aplica igual al test:</p>
 <ul>
@@ -5880,6 +5879,16 @@ objetivo del estudio.»</p>
 <p>«Teniendo este material, crea una presentación estética y simple que
 cubra los contenidos y las puntuaciones de la rúbrica.»</p>
 </blockquote>
+<blockquote>
+<p>«Dada la siguiente pregunta de investigación, y tomando como entrada
+el siguiente conjunto de datos, ayúdame a generar el código necesario
+para realizar el preprocesamiento de los datos y dejarlos lo más limpios
+posibles para realizar un buen análisis exploratorio»</p>
+</blockquote>
+<p>Al revisar el código que generó con este último prompt, nos dimos
+cuenta de que en los datos limpios había columnas repetidas y otras
+redundantes. Por ello lo corregimos y eliminamos esa información extra
+del resultado final.</p>
 <p>Las preguntas de investigación, la elección de modelos y la
 interpretación de los resultados son nuestras. Todo el código se ha
 ejecutado y revisado en R, las cifras del texto se calculan con código
